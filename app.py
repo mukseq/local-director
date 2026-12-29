@@ -36,7 +36,7 @@ import ph3img
 import writer
 import staging
 
-VERSION = "v8A"
+VERSION = "v8B"
 FROZEN = bool(getattr(sys, "frozen", False))  # True inside the installed Windows / Mac app
 BASE = Path(getattr(sys, "_MEIPASS", None) or Path(__file__).parent).resolve()  # the page, workflows and other bundled files
 
@@ -339,9 +339,31 @@ def blank_beat(**kw):
          "refs": [], "images": [], "selected_image": None, "videos": [], "selected_video": None,
          "link": "new_shot", "wardrobe": "", "scene_card": {}, "action": "", "camera": "", "sound": "",
          "approved": False, "review_note": "", "prompt_override": "", "use_still": False, "ages": {}, "refs_manual": False, "legacy_prompt": "",
-         "still_follow": True, "outfits": {}, "blocking": {}, "shot_size": "", "angle": "", "move": "", "shot_type": "", "seconds": "", "still_ok": False, "shot_locked": False, "shot_why": "", "camera_hand": False, "key_scene": False, "risk": {}, "fixes": [], "thread": {}}
+         "still_follow": True, "outfits": {}, "blocking": {}, "shot_size": "", "angle": "", "move": "", "shot_type": "", "seconds": "", "still_ok": False, "shot_locked": False, "shot_why": "", "camera_hand": False, "key_scene": False, "risk": {}, "fixes": [], "thread": {}, "speech_seconds": 0}
     b.update(kw)
     return b
+
+
+def prune_same_first_name(b):
+    """An older bug added every photo of one first name ("Maya 28", "Maya 16") to a scene's cast. Keep, from each such
+    group, only the ones the scene actually names in its dialogue, title, summary or action (else the first one)."""
+    chars = [c for c in b.get("characters") or [] if h3.char_name(c)]
+    try:
+        spoken = " ".join(sp for sp, _, _ in h3.parse_dialogue(b.get("dialogue", "")))
+    except RuntimeError:
+        spoken = ""
+    text = " ".join([spoken] + [str(b.get(k) or "") for k in ("title", "summary", "action", "dialogue")]).lower()
+    groups = {}
+    for c in chars:
+        groups.setdefault(h3.char_name(c).lower().split()[0], []).append(c)
+    drop = set()
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        named = [c for c in members if h3.char_name(c).lower() in text]
+        keep = named or members[:1]
+        drop.update(id(c) for c in members if c not in keep)
+    b["characters"] = [c for c in chars if id(c) not in drop]
 
 
 def assign_refs(proj):
@@ -353,19 +375,46 @@ def assign_refs(proj):
     for b in proj["beats"]:
         b["refs"] = [r for r in b.get("refs", []) if r in ids]
         if b.get("refs_manual"):
-            continue
+            # Two photos of one first name ticked ("Maya 28" and "Maya 16") without the scene listing both is the old
+            # mismatch bug, not a choice: clear it and match again. Anything else you ticked by hand stays.
+            byid = {r["id"]: r for r in people}
+            firsts = [byid[i]["name"].split()[0].lower() for i in b["refs"] if i in byid]
+            listed = [h3.char_name(n).lower() for n in b.get("characters", [])]
+            dup = {f for f in firsts if firsts.count(f) > 1}
+            if not any(sum(1 for n in listed if n.split()[:1] == [f]) > 1 for f in dup) and dup:
+                b["refs_manual"] = False
+                b["refs"] = []
+            else:
+                continue
         names = [h3.char_name(n) for n in b.get("characters", [])]
         try:
             names += [s for s, _, _ in h3.parse_dialogue(b.get("dialogue", ""))]
         except RuntimeError:
             pass
+        # A short name in the scene ("Maya", or a speaker label MAYA) means the full cast entry the scene lists ("Maya 28").
+        full = [h3.char_name(n) for n in b.get("characters", []) if h3.char_name(n)]
+        names = [next((f for f in full if " " in f and f.lower().split()[0] == n.lower()), n) for n in names]
+        names = list(dict.fromkeys(n for n in names if n))
+        text = " ".join(str(b.get(k) or "") for k in ("title", "summary", "action"))
         for r in people:  # a person named in the title, summary or action is in the scene too
-            text = " ".join(str(b.get(k) or "") for k in ("title", "summary", "action"))
-            if re.search(rf"(?<!\w){re.escape(r['name'].split()[0])}(?!\w)", text, re.I):
+            first = r["name"].split()[0]
+            if re.search(rf"(?<!\w){re.escape(r['name'])}(?!\w)", text, re.I) and r["name"] not in names:
+                names.append(r["name"])  # the full cast name ("Ethan 5") written in the text is exact
+                continue
+            if sum(1 for x in people if x["name"].split()[0].lower() == first.lower()) > 1:
+                continue  # "Maya 28" and "Maya 16" share a first name: the text alone cannot tell which one, so never guess
+            if any(h3.same_person(n, r["name"]) for n in names):
+                continue
+            if re.search(rf"(?<!\w){re.escape(first)}(?!\w)", text, re.I):
                 names.append(r["name"])
         ages = h3.beat_ages(b)
         picked = []
         for name in names:
+            exact = [r for r in people if r["name"].strip().lower() == name.strip().lower()]
+            if exact:  # the scene names this exact photo ("Maya 28"): take it, no guessing by age
+                if exact[0]["id"] not in picked:
+                    picked.append(exact[0]["id"])
+                continue
             cands = [r for r in people if h3.same_person(name, r["name"])]
             if not cands or any(p["id"] in picked for p in cands):
                 continue
@@ -385,9 +434,10 @@ def assign_refs(proj):
                 byid = {r["id"]: r for r in people}
                 picked = [x for x in picked if not any(h3.same_person(byid[x]["name"], m) for m in mem)]
                 picked.append(g["id"])
-        loc = str(b.get("location", "")).lower()
+        plain = lambda t: str(t or "").lower().replace("\u2019", "'")  # "Ethan\u2019s bedroom" is "Ethan's bedroom"
+        loc = plain(b.get("location", ""))
         if loc:
-            hit = next((r for r in places if r["name"].lower() in loc or loc in r["name"].lower()), None)
+            hit = next((r for r in places if plain(r["name"]) in loc or loc in plain(r["name"])), None)
             if hit:
                 picked.append(hit["id"])
         b["refs"] = picked
@@ -1148,6 +1198,7 @@ def job_plan(pid):
             card = b.get("scene_card") if isinstance(b.get("scene_card"), dict) else {}
             beats.append(blank_beat(
                 title=str(b.get("title", f"Scene {i + 1}")), summary=str(b.get("summary", "")),
+                speech_seconds=b.get("speech_seconds") or 0,
                 characters=[h3.clean_char(x) for x in (b.get("characters") or []) if h3.char_name(x)],
                 ages={**{h3.char_name(x): h3.char_age(x) for x in (b.get("characters") or []) if h3.char_age(x)},
                       **({str(k): h3.norm_age(v) for k, v in b["ages"].items() if h3.norm_age(v)}
@@ -2572,14 +2623,20 @@ def api_costume_plan(pid):
 def api_rematch(pid):
     """Tidy the cast lists the writer produced ("Kajal (woman), photo as young adult" -> "Kajal (woman)" plus an age)
     and tick the matching photos again in every scene whose photos you did not choose by hand."""
+    redo_all = bool((request.get_json(silent=True) or {}).get("all"))
+
     def fix(p):
         for b in p["beats"]:
+            if redo_all:  # forget hand-set ticks too, so every scene is matched fresh
+                b["refs_manual"] = False
+                b["refs"] = []
             ages = dict(b.get("ages") or {})
             for c in b.get("characters") or []:
                 if h3.char_age(c) and h3.char_name(c) and not any(h3.same_person(k, c) for k in ages):
                     ages[h3.char_name(c)] = h3.char_age(c)
             b["ages"] = ages
             b["characters"] = [h3.clean_char(c) for c in b.get("characters") or [] if h3.char_name(c)]
+            prune_same_first_name(b)
         assign_refs(p)
         byid = {r["id"]: r for r in p["refs"]}
         costumes = p.get("costumes") or {}
@@ -3281,7 +3338,15 @@ def api_ref_del(pid, rid):
 
 @app.route("/api/projects/<pid>/assign-refs", methods=["POST"])
 def api_assign_refs(pid):
-    update_project(pid, assign_refs)
+    redo_all = bool((request.get_json(silent=True) or {}).get("all"))
+
+    def op(p):
+        if redo_all:
+            for b in p["beats"]:
+                b["refs_manual"] = False
+                b["refs"] = []
+        assign_refs(p)
+    update_project(pid, op)
     return jsonify(load_project(pid))
 
 

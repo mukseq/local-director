@@ -384,7 +384,7 @@ function renderStory(){
     <div class="hint">One line per place: where the door, window and furniture are, seen from the main camera. The writer decides this once for each place and every scene copies it. Edit freely. Then each scene gets who stands where (left, centre, right), who faces which way, and a shot size and angle that vary, so the shots cut together.</div>
     <div class="actions"><button class="b s" onclick="stagingPlan()">🎬 ${(p.beats||[]).some(b=>b.shot_size)?'Plan positions and shots again':'Plan positions and shots'}</button><span class="hint">Needs the storyboard first. Afterwards press “Rewrite image prompts”.</span></div>
     <label class="check" style="margin-top:10px"><input type="checkbox" id="f_autodir" ${p.auto_director===false?'':'checked'}> Director pass: after the scenes are written, the writer reads them again and chooses the camera for each shot (size, angle, type, move, length). Shots you set by hand are never changed.</label></div>
-  ${p.title?`<div class="card" data-acc="bible"><h2>Story bible <small>${esc(p.title)}: edit anything, changes are saved</small></h2>
+  ${p.title?`<div class="card" data-acc="style"><h2>Logline and style <small>${esc(p.title)}: edit anything, changes are saved</small></h2>
     <label>Logline</label><input id="b_log" value="${esc(p.logline)}">
     <label>Style bible (used in every video prompt)</label><textarea id="b_style">${esc(p.style_bible)}</textarea>
     <label>Always avoid (added to every video prompt. Separate with commas)</label><input id="b_avoid" placeholder="e.g. flickering light, extra fingers, a different scooty colour" value="${esc(p.avoid||'')}">
@@ -559,6 +559,16 @@ async function showCloudLine(){
     const cap=e.cap>0?` · cap $${e.cap.toFixed(2)}, spent $${e.spent.toFixed(2)}`:` · spent $${e.spent.toFixed(2)}`;
     el.textContent=`☁ ${e.label}: ${e.scenes_left} scene${e.scenes_left===1?'':'s'} left — about $${e.left_draft.toFixed(2)} as drafts (${e.draft_res}), $${e.left_final.toFixed(2)} final (${e.final_res})`+(e.drafts?` · $${e.finals.toFixed(2)} to finish ${e.drafts} draft${e.drafts>1?'s':''}`:'')+cap;
   }catch(_){el.textContent=''}}
+function nextStep(p,unwritten,mv){
+  let n=null;
+  if(unwritten)n=[`Write the ${unwritten} missing script${unwritten>1?'s':''}`,'writeMissing()'];
+  else if(!mv)n=['Plan positions and shots','stagingPlan()'];
+  else if(p.beats.some(b=>!b.approved))n=['Read the dialogue, then approve all scenes','approveAll()'];
+  else if(p.beats.some(b=>!b.videos.length))n=['Draft the remaining clips','renderRemaining(true)'];
+  else if(draftsOn(p))n=[`Make the ${draftsOn(p)} draft${draftsOn(p)>1?'s':''} final`,'renderFinals()'];
+  else if(!p.film)n=['Join the film','joinFilm()'];
+  return n?`<button class="nxt" onclick="${n[1]}"><small>Suggested next step</small>${n[0]} →</button>`:'<div class="gh" style="padding-top:8px">Every step is done. You can still redo any scene.</div>';
+}
 function renderBoard(){
   renderBoardInner();showCloudLine()}
 function renderBoardInner(){
@@ -571,35 +581,40 @@ function renderBoardInner(){
     <span id="cloudline" class="hint"></span>
     <button class="b" onclick="addScene()">+ Scene</button>
     <details class="menu"><summary class="b">Tools ▾</summary><div class="pop">
-      <div class="grp">Plan the film</div><div class="gh">Run these once the scenes are written.</div>
-      <button onclick="stagingPlan()">🎬 Plan positions and shots${mv?' again':''}</button>
-      <button title="A second look: the writer reads each written scene and its neighbours and picks size, angle, type, camera move and length. Shots you set by hand are left alone." onclick="directorPass(true)">🎥 Director pass: choose the camera for each scene</button>
-      <button title="Continue from the last frame only when the same people, in the same place, in the same clothes carry on from the previous scene. Anything else starts a new shot. Starts you set by hand are left alone." onclick="linksByRule()">🔗 Set each clip's start by rule</button>
-      <button title="The writer reads all the scenes together and writes a story bible plus, for each scene, what carries over from the one before, what changes and what it sets up. The scripts you write next use it." onclick="storyPlan()">🧠 Plan how the scenes connect</button>
-      <button title="Ticks the right photo (name and age) for every character in every scene where you did not choose the photos by hand. Scenes you set by hand are left alone." onclick="rematch()">👥 Match characters to photos again</button>
-      <button title="A script supervisor read: finds clothes, props, light, time and screen-side jumps between shots, with a fix for each." onclick="continuityCheck()">🔎 Check continuity</button>
-      <hr><div class="grp">Fix the writing</div><div class="gh">When scenes are missing text or the prompts need redoing.</div>
-      ${unwritten?`<button onclick="writeMissing()">✍ Write missing scripts (${unwritten})</button>`:''}
-      <button title="Rewrites only the image prompts, in the style of the image model chosen in Setup." onclick="rewriteImages()">↻ Rewrite image prompts for ${imgModelName()}</button>
-      <button onclick="splitSpeech()">✂ Split long dialogue into more scenes</button>
-      <hr><div class="grp">Make stills</div><div class="gh">Pictures to approve before the clips are rendered.</div>
-      <button onclick="nextStill()">▶ Make the next still (one at a time, you approve each)</button>
-      <button onclick="imagesAll()">🖼 Make stills for scenes without one</button>
-      <hr><div class="grp">Film settings</div><div class="gh">How each clip starts and ends, fades and music.</div>
-      <button onclick="filmSettings()">⚙ Start and end of clips, fades, music…${(p.start_from_stills||p.pin_next_still||(p.cut&&(p.cut.fade||p.cut.music)))?' ✓':''}</button>
-      <hr><div class="grp">More</div>
+      ${nextStep(p,unwritten,mv)}
+      <div class="grp">1 · Write</div>
+      ${unwritten?`<button onclick="writeMissing()">Write the missing scripts (${unwritten})<small>The writer fills in scenes that have no text yet.</small></button>`:''}
+      <button onclick="splitSpeech()">Split long dialogue<small>Cuts speech that is too long for one clip into extra scenes.</small></button>
+      <button onclick="rewriteImages()">Rewrite image prompts for ${imgModelName()}<small>Redoes only the picture prompts. Dialogue and camera stay.</small></button>
+      <hr><div class="grp">2 · Plan the shots</div>
+      <button onclick="stagingPlan()">Plan positions and shots${mv?' again':''}<small>Who stands where, plus a first shot size and angle for every scene.</small></button>
+      <button onclick="directorPass(true)">Choose the camera for each scene<small>A second look: refines shot size, angle, camera move and clip length. Shots you set by hand stay.</small></button>
+      <button onclick="storyPlan()">Plan how the scenes connect<small>Writes a short story outline so each scene follows on from the one before.</small></button>
+      <button onclick="rematch()">Match characters to photos<small>Ticks the right photo (name and age) for each person. Scenes you set by hand stay.</small></button>
+      <button onclick="linksByRule()">Decide how each clip starts<small>Continue from the last frame only when people, place and clothes are unchanged. Otherwise a new shot.</small></button>
+      <hr><div class="grp">3 · Pictures <span class="opt">optional</span></div>
+      <button onclick="nextStill()">Make the next still, one at a time<small>You approve each picture before the next one is made.</small></button>
+      <button onclick="imagesAll()">Make all missing stills<small>One picture for every scene that has none.</small></button>
+      <hr><div class="grp">4 · Check and settings</div>
+      <button onclick="continuityCheck()">Check continuity<small>Finds jumps in clothes, props, light and screen side, with a fix for each.</small></button>
+      <button onclick="filmSettings()">Clip starts, fades and music${(p.start_from_stills||p.pin_next_still||(p.cut&&(p.cut.fade||p.cut.music)))?' ✓':''}<small>How clips begin and end, fades between them, and a music track.</small></button>
+      <hr><div class="grp">Extras</div>
       <button onclick="exportAll()">Save storyboard files to a folder</button>
-      <button title="Writes an .srt timed from your clips, optionally translated, and adds it to the joined film." onclick="makeSubs()">💬 Make subtitles (.srt)</button>
+      <button onclick="makeSubs()">Make subtitles (.srt)<small>Timed from your clips, optionally translated.</small></button>
       ${subLinks(p)}
       ${p.editor_export?`<a href="/editor-export/${p.id}">⬇ Download the last editor export (${esc(p.editor_export.created)})</a>`:''}
     </div></details>
     <details class="menu"><summary class="b">Finish ▾</summary><div class="pop">
-      <div class="gh" style="padding-top:8px">When the scenes are ready.</div>
-      <button onclick="approveAll()">✓ Approve all</button>
-      ${riskyLeft(p)?`<button title="The scenes most likely to go wrong (many people, hands and objects, hard camera moves, key scenes) are drafted first, each on its own, so you learn early whether the model can do them." onclick="testRisky()">🧪 Test the ${riskyLeft(p)} riskiest first</button>`:''}
-      ${draftsOn(p)?`<button title="Re-renders every scene whose chosen clip is a draft at full size, in order, with the same seed." onclick="renderFinals()">✨ Make ${draftsOn(p)} draft${draftsOn(p)>1?'s':''} final</button>`:''}
-      <button onclick="joinFilm()">🎞 Join film</button>
-      <button onclick="editorExport()">⬇ Export for editor</button>
+      <div class="gh" style="padding-top:8px">Do these in order once the scenes are ready.</div>
+      <div class="grp">1 · Approve</div>
+      <button onclick="approveAll()">Approve all scenes<small>Read the dialogue first. Only approved scenes are rendered.</small></button>
+      <div class="grp">2 · Test the hard shots</div>
+      ${riskyLeft(p)?`<button onclick="testRisky()">Test the ${riskyLeft(p)} riskiest first<small>Small drafts of the shots most likely to go wrong (many people, hands, hard camera moves).</small></button>`:'<div class="gh">No risky shots left to test.</div>'}
+      <div class="grp">3 · Make final clips</div>
+      ${draftsOn(p)?`<button onclick="renderFinals()">Make ${draftsOn(p)} draft${draftsOn(p)>1?'s':''} final<small>Renders every drafted scene again at full size, in order, with the same seed.</small></button>`:'<div class="gh">No drafts waiting. Use “Render remaining” for the rest.</div>'}
+      <div class="grp">4 · Put it together</div>
+      <button onclick="joinFilm()">Join into one film<small>Joins the chosen clips in story order.</small></button>
+      <button onclick="editorExport()">Export for editor<small>A zip for DaVinci Resolve: clips, timeline (.edl) and shot list.</small></button>
     </div></details>
     <button class="b" title="Small, quick clips to check the story, timing and staging. Cheap to throw away." onclick="renderRemaining(true)">⚡ Draft remaining</button>
     <button class="b p" onclick="renderRemaining(false)">🎬 Render remaining (final)</button></div>
@@ -1003,7 +1018,7 @@ async function renderSetup(){
     <label class="check"><input id="c_ibox" type="checkbox" ${c.film.ideogram_boxes?'checked':''}> Ideogram: let the writer also place each person and object with layout boxes (bbox). Off = the model chooses positions.</label>
     <div class="hint">Ideogram reads the image prompt as JSON (description, style, background, one element per person and object). It has no reference photos, so each character’s <b>Look</b> text in the cast is what keeps their face and clothes the same from scene to scene. Fill it in for every character. Upload your Ideogram image workflow below.</div>
     <label class="check"><input id="c_pref" type="checkbox" ${c.film.ref_prefix?'checked':''}> Stills: tell the image model which reference is which</label>
-    <label class="check"><input id="c_chain" type="checkbox" ${c.film.still_chain!==false?'checked':''}> Stills: each still looks at the previous scene’s still. Untick to make every still from the reference photos only (stops colours piling up scene after scene, and the clothes and faces come straight from your photos).</label>
+    <label class="check"><input id="c_schain" type="checkbox" ${c.film.still_chain!==false?'checked':''}> Stills: each still looks at the previous scene’s still. Untick to make every still from the reference photos only (stops colours piling up scene after scene, and the clothes and faces come straight from your photos).</label>
     <label class="check"><input id="c_chh" type="checkbox" ${c.film.chain_headshots?'checked':''}> Chained stills: send the headshots again for people already in the previous still (fewer wrong faces in close-ups, uses more picture slots).</label>
     <label class="check"><input id="c_pf" type="checkbox" ${c.film.place_first!==false?'checked':''}> Stills from references only: put the place photo first, so the people are put into that place.</label>
     <div class="actions"><button class="b p" onclick="saveConfig()">Save settings</button><button class="b" onclick="saveConfig().then(()=>refreshStatus().then(renderSetup))">Save &amp; test connections</button></div></div>
@@ -1032,7 +1047,7 @@ const saveConfig=guard(async()=>{
       gemini:{api_key:$('#c_gkey').value,model:$('#c_gmodel').value.trim(),thinking:$('#c_gthink').value},
       ollama:{url:$('#c_ourl').value,model:$('#c_omodel').value.trim(),temperature:$('#c_otemp').value,num_ctx:$('#c_octx').value,reasoning:$('#c_orsn').value},
       openai:{url:$('#c_xurl').value,model:$('#c_xmodel').value.trim(),api_key:$('#c_xkey').value}},
-    comfy:{url:$('#c_curl').value},film:{width:$('#c_w').value,height:$('#c_h').value,fps:$('#c_fps').value,ref_prefix:$('#c_pref').checked,still_chain:$('#c_chain').checked,chain_headshots:$('#c_chh').checked,place_first:$('#c_pf').checked,image_model:$('#c_model').value,ph3_width:$('#c_pw').value,ph3_height:$('#c_ph').value,ideogram_width:$('#c_iw').value,ideogram_height:$('#c_ih').value,ideogram_boxes:$('#c_ibox').checked}};
+    comfy:{url:$('#c_curl').value},film:{width:$('#c_w').value,height:$('#c_h').value,fps:$('#c_fps').value,ref_prefix:$('#c_pref').checked,still_chain:$('#c_schain').checked,chain_headshots:$('#c_chh').checked,place_first:$('#c_pf').checked,image_model:$('#c_model').value,ph3_width:$('#c_pw').value,ph3_height:$('#c_ph').value,ideogram_width:$('#c_iw').value,ideogram_height:$('#c_ih').value,ideogram_boxes:$('#c_ibox').checked}};
   if($('#k_video'))body.cloud={video:$('#k_video').checked,stills:$('#k_stills').checked,fal_key:$('#k_fal').value,ideogram_key:$('#k_ideo').value,video_model:$('#k_model').value,draft_res:$('#k_draft').value,final_res:$('#k_final').value,aspect:$('#k_aspect').value,ideogram_speed:$('#k_speed').value,cap:$('#k_cap').value};
   if($('#c_show'))body.minimax={skip_loras:[...document.querySelectorAll('.c_lora')].filter(e=>!e.checked).map(e=>e.value),show_frame_to_prompt:$('#c_show').checked,width:+$('#c_mw').value,height:+$('#c_mh').value,draft_width:+$('#c_dw').value,draft_height:+$('#c_dh').value,timeline:$('#c_tl').checked,max_chain:+$('#c_chain').value};
   S.config=await api('/api/config','PUT',body);drawWriter();
@@ -1065,5 +1080,366 @@ const saveMap=guard(async slot=>{const m={};document.querySelectorAll(`select[da
 init();
 </script>
 <script src="/static/hi.js"></script>
+<!-- Clapboard: full-size image preview. Paste this block just before </body> in static/index.html -->
+<!-- v8B: cinematic studio look. Appearance and motion only: no change to how anything works. -->
+<style>
+:root{--bg:#07080c;--panel:#0e1118;--panel2:#141823;--panel3:#1a2030;--line:#1f2533;--line2:#2c3447;--glow:#ffb45440;--ember:#ff6a4d}
+::selection{background:#ffb454;color:#1a0d00}
+html{scrollbar-color:#2c3447 transparent;scrollbar-width:thin}
+::-webkit-scrollbar{width:10px;height:10px}::-webkit-scrollbar-thumb{background:#2c3447;border-radius:10px;border:2px solid var(--bg)}::-webkit-scrollbar-thumb:hover{background:#3d4864}::-webkit-scrollbar-track{background:transparent}
+/* stage: slow projector glow + a trace of film grain */
+body{background:radial-gradient(1100px 520px at 12% -12%,#1b1636 0%,transparent 62%),radial-gradient(900px 520px at 100% -4%,#32140d 0%,transparent 58%),var(--bg);background-attachment:fixed}
+body::before{content:"";position:fixed;inset:-20%;z-index:-1;pointer-events:none;background:radial-gradient(40% 35% at 30% 25%,#ffb45414,transparent 70%),radial-gradient(35% 30% at 75% 70%,#4fd6e80f,transparent 70%);animation:beam 38s ease-in-out infinite alternate}
+@keyframes beam{to{transform:translate3d(6%,4%,0) scale(1.12)}}
+body::after{content:"";position:fixed;inset:0;z-index:2;pointer-events:none;opacity:.05;mix-blend-mode:overlay;background-image:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 .9 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>")}
+/* header: clapper-stripe edge that moves while a render is running */
+header{background:#090b10e8;box-shadow:0 8px 30px #0008}
+header::after{content:"";position:absolute;left:0;right:0;bottom:-1px;height:3px;background:repeating-linear-gradient(115deg,#ffb454 0 14px,#0a0c11 14px 28px);background-size:56px 100%;opacity:.38;transition:opacity .4s}
+body.busy header::after{opacity:1;animation:slate 1.1s linear infinite}
+@keyframes slate{to{background-position:56px 0}}
+.logo{transform-box:view-box}
+.logo path{transform-box:view-box;transform-origin:3px 11.5px;animation:clap .9s .25s cubic-bezier(.3,1.6,.5,1) both}
+@keyframes clap{0%{transform:rotate(-34deg)}60%{transform:rotate(3deg)}100%{transform:rotate(0)}}
+h1{letter-spacing:.4px}
+nav button{transition:color .15s}
+nav button.on::after{box-shadow:0 0 14px #ff7a4588}
+.pill.ok::before{animation:breathe 2.6s ease-in-out infinite}
+@keyframes breathe{50%{box-shadow:0 0 2px var(--ok);opacity:.7}}
+/* panels */
+.card,.acc{background:linear-gradient(180deg,#151a26,#0f131c);border-color:var(--line);box-shadow:0 1px 0 #ffffff0b inset,0 12px 30px #0006}
+.acc[open]{border-color:#34405a}
+.acc[open]>summary h2{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
+.acc>summary{transition:background .15s}
+/* buttons */
+button.b{position:relative;overflow:hidden}
+button.p{position:relative;overflow:hidden;font-weight:700;letter-spacing:.2px;transition:transform .1s,box-shadow .2s,filter .2s}
+button.p:hover{box-shadow:0 8px 28px #ff6a4d66,0 0 0 1px #ffc15e55;transform:translateY(-1px)}
+button.p:active{transform:translateY(1px);box-shadow:0 3px 10px #ff6a4d55}
+button.p::after{content:"";position:absolute;top:0;bottom:0;width:46%;left:-60%;background:linear-gradient(100deg,transparent,#fff7,transparent);transform:skewX(-20deg);pointer-events:none}
+button.p:hover::after{left:120%;transition:left .6s ease}
+button.p:disabled::after{display:none}
+button.b:hover{box-shadow:0 0 0 1px #ffb45433}
+/* storyboard: bigger, glossier film frames */
+.grid{gap:20px}
+.scene{background:#0a0d13;border-color:#1c2230;box-shadow:0 8px 24px #0007}
+.scene:hover{transform:translateY(-4px);border-color:#ffb454;box-shadow:0 18px 44px #000b,0 0 34px var(--glow)}
+.scene.open{border-color:var(--cyan);box-shadow:0 0 0 1px var(--cyan),0 0 30px #4fd6e833}
+.thumb{overflow:hidden}
+.thumb img,.thumb video{transition:transform .5s cubic-bezier(.2,.7,.2,1)}
+.scene:hover .thumb img,.scene:hover .thumb video{transform:scale(1.06)}
+.thumb::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(180deg,#0000 55%,#05070aa8 100%),linear-gradient(0deg,#0000 80%,#05070a66)}
+.thumb .num,.thumb .badges{z-index:2}
+.thumb:not(:has(img)):not(:has(video)){background:linear-gradient(110deg,#0a0d13 30%,#131827 50%,#0a0d13 70%);background-size:220% 100%;animation:sheen 3.2s ease-in-out infinite;color:#566079;letter-spacing:.3px}
+@keyframes sheen{to{background-position:-120% 0}}
+.num{background:#05070acc;color:var(--accent);border:1px solid #ffb45440;border-radius:7px;padding:2px 10px;letter-spacing:.5px;box-shadow:0 4px 14px #0008}
+.badge{backdrop-filter:blur(6px);border:1px solid #ffffff14}
+.scene:has(.badge.run){border-color:var(--accent);animation:live 1.6s ease-in-out infinite}
+@keyframes live{50%{box-shadow:0 0 0 1px #ffb454aa,0 0 36px #ffb45455}}
+.badge.run{animation:blink 1.2s ease-in-out infinite}@keyframes blink{50%{opacity:.45}}
+.scene .t b{font-size:14.5px}
+/* fixes the tall chips: the chip class 't' was also matching the card's text area */
+.scene .tags .tg.t{padding:1px 7px;order:0;background:#ffffff0c}
+.scene .tags{align-items:center}
+/* clearer Tools and Finish menus */
+.menu>summary.b{display:inline-block;background:var(--panel3);border:1px solid var(--line2);border-radius:9px;padding:8px 14px;font-weight:600;cursor:pointer;user-select:none;transition:border-color .15s}
+.menu>summary.b:hover{border-color:#5a6480}.menu[open]>summary.b{border-color:var(--accent)}
+.menu .pop{min-width:380px;max-width:430px}
+.menu .pop button,.menu .pop a{display:block;width:100%;line-height:1.3;font-weight:600}
+.menu .pop button small{display:block;margin-top:3px;font-weight:400;font-size:12px;line-height:1.35;color:var(--mute);white-space:normal}
+.menu .pop .grp{padding:12px 12px 4px;font-size:11.5px;letter-spacing:.09em}
+.menu .pop .grp .opt{margin-left:6px;padding:1px 7px;border-radius:99px;border:1px solid #ffffff22;color:var(--mute);letter-spacing:0;text-transform:none;font-weight:600}
+.menu .pop .gh{padding:0 12px 6px}
+.menu .pop button.nxt{background:linear-gradient(135deg,#ffb45426,#ff6a4d22);border:1px solid #ffb45466;margin:2px 0 4px;color:var(--text);font-weight:700}
+.menu .pop button.nxt small{color:var(--accent);text-transform:uppercase;letter-spacing:.08em;font-size:10.5px;font-weight:700;margin:0 0 2px}
+.menu .pop button.nxt:hover{background:linear-gradient(135deg,#ffb45440,#ff6a4d33)}
+/* scene panel */
+#drawer.open{animation:panel .22s cubic-bezier(.2,.8,.2,1)}
+@keyframes panel{from{transform:translateX(28px);opacity:0}}
+.dnum{box-shadow:0 6px 22px #ff6a4d66}
+.stage{background:#05070a;border-color:#232a3b;box-shadow:0 14px 40px #000a}
+.take{transition:transform .15s,border-color .15s}.take:hover{transform:translateY(-2px);border-color:#5a6480}
+/* job bar: moving highlight on the progress line */
+.job.running{box-shadow:0 0 22px #ffb45433}
+.bar i{background:linear-gradient(90deg,#ffc15e,#ff6a4d,#ffc15e);background-size:200% 100%;animation:flow 1.3s linear infinite}
+@keyframes flow{to{background-position:-200% 0}}
+/* gentle fade when switching tabs */
+main.tabin{animation:tabin .24s ease-out}
+@keyframes tabin{from{opacity:0;transform:translateY(6px)}}
+/* menus and dialogs */
+.menu .pop{box-shadow:0 24px 60px #000c,0 0 0 1px #ffffff0d;animation:pop .14s ease-out;transform-origin:top right}
+@keyframes pop{from{opacity:0;transform:scale(.97) translateY(-4px)}}
+.menu .pop .grp{color:var(--accent)}
+#fsDlg{box-shadow:0 30px 90px #000d}
+#fsDlg[open]{animation:pop .16s ease-out}
+@media(prefers-reduced-motion:reduce){body::before,.logo path,header::after,.thumb,.scene,.badge.run,.bar i,.pill::before,main.tabin,#drawer.open,.menu .pop{animation:none!important}.scene:hover .thumb img,.scene:hover .thumb video{transform:none}}
+</style>
+<script>
+(function(){
+  // 1) the header stripe moves while any render is running
+  var jobs=document.getElementById('jobs');
+  function busy(){document.body.classList.toggle('busy',!!(jobs&&jobs.querySelector('.job.running')));}
+  if(jobs&&window.MutationObserver){new MutationObserver(busy).observe(jobs,{childList:true,subtree:true});busy();}
+  // 2) soft fade when you switch tabs (not on every refresh)
+  document.addEventListener('click',function(e){
+    var b=e.target.closest&&e.target.closest('nav button');if(!b)return;
+    requestAnimationFrame(function(){var m=document.getElementById('main');if(!m)return;m.classList.remove('tabin');void m.offsetWidth;m.classList.add('tabin');});
+  });
+})();
+</script>
+
+<style>
+#zoomBox{position:fixed;inset:0;z-index:9999;display:none;align-items:center;justify-content:center;background:rgba(5,7,10,.94);cursor:zoom-out}
+#zoomBox.on{display:flex}
+#zoomBox img{max-width:96vw;max-height:92vh;object-fit:contain;border-radius:6px;box-shadow:0 10px 60px rgba(0,0,0,.6)}
+#zoomBox .zc{position:absolute;top:14px;right:18px;color:#cfd5e3;font:13px/1.4 system-ui,sans-serif;background:rgba(255,255,255,.08);padding:6px 12px;border-radius:8px}
+#zoomBox .zn{position:absolute;top:50%;transform:translateY(-50%);width:48px;height:72px;border:0;border-radius:10px;background:rgba(255,255,255,.1);color:#fff;font-size:28px;cursor:pointer}
+#zoomBox .zn:hover{background:rgba(255,255,255,.22)}
+#zoomBox .zl{left:14px}#zoomBox .zr{right:14px}
+.stage img,.takes .take img{cursor:zoom-in}
+</style>
+<div id="zoomBox"><span class="zc"></span><button class="zn zl" aria-label="Previous">&#8249;</button><img alt=""><button class="zn zr" aria-label="Next">&#8250;</button></div>
+<script>
+(function(){
+  const box=document.getElementById('zoomBox'),big=box.querySelector('img'),cap=box.querySelector('.zc');
+  let set=[],at=0;
+  const isMedia=i=>/\/media\/[^/]+\/(images|refs|stills|frames)\//.test(i.getAttribute('src')||'');
+  function show(){big.src=set[at].getAttribute('src');cap.textContent=(at+1)+' / '+set.length+'   (Esc or click to close)';
+    box.querySelectorAll('.zn').forEach(b=>b.style.display=set.length>1?'':'none');}
+  function open(img){
+    const scope=img.closest('.takes,.stage,.lib,.bimgs')||img.parentElement;
+    const group=img.closest('.stage')?(document.querySelector('.takes')||scope):scope;
+    set=[...group.querySelectorAll('img')].filter(isMedia);
+    at=set.findIndex(x=>x.getAttribute('src')===img.getAttribute('src'));
+    if(at<0){set=[img];at=0;}
+    show();box.classList.add('on');
+  }
+  function close(){box.classList.remove('on');big.removeAttribute('src');}
+  function step(d){if(set.length>1){at=(at+d+set.length)%set.length;show();}}
+  // Single click on the big picture in the scene panel; double-click on any other picture (a single click on a take still selects it).
+  document.addEventListener('click',e=>{
+    if(box.classList.contains('on')){if(e.target.closest('.zn')){e.stopPropagation();step(e.target.classList.contains('zl')?-1:1);}else close();return;}
+    const i=e.target.closest('img');
+    if(i&&i.closest('.stage')&&isMedia(i)){e.stopPropagation();open(i);}
+  },true);
+  document.addEventListener('dblclick',e=>{const i=e.target.closest('img');if(i&&isMedia(i)&&!box.classList.contains('on')){e.preventDefault();open(i);}});
+  document.addEventListener('keydown',e=>{
+    if(!box.classList.contains('on'))return;
+    if(e.key==='Escape'){e.stopImmediatePropagation();close();}
+    else if(e.key==='ArrowLeft'){e.stopImmediatePropagation();step(-1);}
+    else if(e.key==='ArrowRight'){e.stopImmediatePropagation();step(1);}
+  },true);
+})();
+</script>
+
+<!-- ===== Clapboard Premiere layer: progress guide, command search, timeline, screening room ===== -->
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+<style>
+.ttl b,.dtitle h2,.pv-card h3{font-family:"Instrument Serif",Georgia,serif;font-weight:400;letter-spacing:.2px}
+.ttl b{font-size:34px;line-height:1.1}.dtitle h2{font-size:24px}
+#drawer{top:var(--hh,60px)}
+@media(max-width:1250px){header{flex-wrap:wrap;height:auto;min-height:60px;padding:6px 14px}header nav{height:44px}}
+#rail{display:flex;align-items:center;gap:14px;max-width:1560px;margin:0 auto;padding:16px 26px 0}
+body.dopen #rail{margin:0;padding-right:calc(var(--dw) + 30px);max-width:none}
+body.dopen #rail ol{display:none}body.dopen #rail .acts{flex:1;flex-wrap:wrap}
+#rail ol{list-style:none;display:flex;flex:1;margin:0;padding:0;gap:6px;min-width:0}
+#rail li{flex:1;min-width:0}
+#rail li button{width:100%;background:none;border:0;border-top:3px solid var(--line2);color:var(--mute);font:600 12px "Figtree",sans-serif;text-align:left;padding:7px 2px 0;cursor:pointer}
+#rail li button span{display:block;font-weight:400;font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#rail li.done button{border-color:var(--ok);color:var(--text)}
+#rail li.now button{border-color:var(--accent);color:var(--accent)}
+#rail .acts{display:flex;gap:8px;flex:none}
+#rail kbd{font:11px monospace;border:1px solid var(--line2);border-radius:5px;padding:1px 5px;color:var(--mute);margin-left:6px}
+@media(max-width:900px){#rail{flex-wrap:wrap;padding:12px 14px 0}#rail ol{flex-basis:100%;overflow-x:auto}#rail li{min-width:76px}body.dopen #rail{padding-right:14px}}
+#tl{margin:0 0 20px}
+#tl .strip{display:flex;gap:2px;height:34px}
+#tl button{min-width:8px;flex-basis:0;border:0;border-radius:4px;padding:0;cursor:pointer;background:#232a3b;color:#fff9;font:700 10px "Sora",sans-serif;overflow:hidden;transition:transform .12s,filter .12s}
+#tl button:hover{transform:scaleY(1.18);filter:brightness(1.3)}
+#tl .s1{background:#3b4764}#tl .s2{background:#8a6428}#tl .s3{background:#1f7a55}#tl .run{background:var(--grad)}
+#tl .key{display:flex;gap:14px;flex-wrap:wrap;margin-top:7px;font-size:11.5px;color:var(--mute)}
+#tl .key i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px}
+.scene{--mx:50%;--my:50%}
+.scene .thumb::before{content:"";position:absolute;inset:0;z-index:1;pointer-events:none;opacity:0;transition:opacity .25s;background:radial-gradient(220px circle at var(--mx) var(--my),#ffd59a2e,transparent 70%)}
+.scene:hover .thumb::before{opacity:1}
+.scene:focus-visible{outline:2px solid var(--cyan);outline-offset:3px}
+main.tabin .scene{animation:rise .4s ease-out both}
+main.tabin .scene:nth-child(2){animation-delay:.04s}main.tabin .scene:nth-child(3){animation-delay:.08s}main.tabin .scene:nth-child(4){animation-delay:.12s}main.tabin .scene:nth-child(n+5){animation-delay:.16s}
+@keyframes rise{from{opacity:0;transform:translateY(14px)}}
+#cmd,#pv{border:0;padding:0;color:var(--text)}
+#cmd{width:min(600px,94vw);margin-top:12vh;background:var(--panel2);border:1px solid var(--line2);border-radius:16px;box-shadow:0 30px 90px #000d}
+#cmd::backdrop{background:#04050acc;backdrop-filter:blur(4px)}
+#cmd input{border:0;border-bottom:1px solid var(--line);border-radius:0;background:none;font-size:17px;padding:16px 18px;box-shadow:none}
+#cmd ul{list-style:none;margin:0;padding:6px;max-height:50vh;overflow:auto}
+#cmd li{padding:9px 12px;border-radius:9px;cursor:pointer}#cmd li.on{background:#ffb45422;color:var(--accent)}
+#pv{width:100vw;height:100vh;height:100dvh;max-width:100vw;max-height:100dvh;background:#000;overflow:hidden}
+#pv .pv-screen{position:absolute;inset:8vh 0 14vh;display:flex;align-items:center;justify-content:center}
+#pv video,#pv img{width:100%;height:100%;object-fit:contain}
+#pv img{animation:drift linear both;animation-duration:var(--d)}
+#pv.paused img{animation-play-state:paused}
+@keyframes drift{from{transform:scale(1)}to{transform:scale(1.07)}}
+.pv-card{text-align:center;max-width:70ch;padding:24px}.pv-card h3{font-size:clamp(30px,5vw,60px);margin:0 0 10px}.pv-card p{color:var(--mute)}
+#pv .sub{position:absolute;left:5vw;right:5vw;bottom:8vh;text-align:center;font-size:clamp(16px,2.2vw,26px);text-shadow:0 2px 8px #000}
+#pv .bars{position:absolute;left:16px;right:16px;top:14px;display:flex;gap:3px}
+#pv .bars i{flex-basis:0;height:3px;background:#fff3;border-radius:3px;overflow:hidden}
+#pv .bars b{display:block;height:100%;width:0;background:var(--grad)}
+#pv .top{position:absolute;left:16px;right:16px;top:28px;display:flex;justify-content:space-between;color:var(--mute);font-size:12px}
+#pv .ctr{position:absolute;bottom:16px;left:0;right:0;display:flex;justify-content:center;gap:8px}
+@media(max-width:600px){header .ctl{flex-wrap:wrap;flex:1 1 100%}#rail .acts{flex-wrap:wrap;width:100%}#rail .acts .p{flex:1 0 100%}#rail kbd{display:none}header nav{margin-left:0}main{padding:16px 12px}.col{min-width:0}.cols{grid-template-columns:minmax(0,1fr)}}
+@media(prefers-reduced-motion:reduce){main.tabin .scene,#pv img{animation:none!important}}
+</style>
+<div id="rail" role="navigation" aria-label="Film progress"></div>
+<dialog id="cmd" aria-label="Command search"><input type="text" placeholder="Jump to a scene or run a tool…" aria-label="Search commands"><ul></ul></dialog>
+<dialog id="pv" aria-label="Screening room"></dialog>
+<script>
+(function(){
+const main=document.getElementById('main'),rail=document.getElementById('rail'),head=document.querySelector('header');
+head.after(rail);
+const written=b=>!!(b.action||b.prompt_override||b.legacy_prompt);
+const go=t=>{if(S.tab!==t){S.tab=t;render()}};
+const onBoard=fn=>()=>{go('board');fn()};
+const sure=(msg,fn)=>()=>{if(confirm(msg))fn()};
+if(window.ResizeObserver)new ResizeObserver(()=>document.documentElement.style.setProperty('--hh',head.offsetHeight+'px')).observe(head);
+
+/* ---------- progress guide ---------- */
+function state(){
+  const p=P(),b=p.beats,n=b.length,c=f=>b.filter(f).length;
+  const w=c(written),a=c(x=>x.approved),v=c(x=>x.videos.length),d=draftsOn(p);
+  const steps=[
+    ['Story',!!(p.theme||n),p.theme?'written':'add your idea','story'],
+    ['Cast',!!p.refs.length,p.refs.length?p.refs.length+' photos':'optional','story'],
+    ['Scenes',!!n,n?n+' scenes':'not planned','board'],
+    ['Scripts',n>0&&w===n,w+' of '+n,'board'],
+    ['Approve',n>0&&a===n,a+' of '+n,'board'],
+    ['Clips',n>0&&v===n&&!d,d?d+' draft'+(d>1?'s':''):v+' of '+n,'board'],
+    ['Film',!!p.film,p.film?'ready':'not joined','board']];
+  let next;
+  if(!n&&!p.theme)next=['Write your story',()=>{go('story');const d=$('#f_theme');if(d){const a=d.closest('details');if(a)a.open=true;d.focus()}}];
+  else if(!n)next=['Break into scenes',()=>{go('story');$('#planBtn').click()}];
+  else if(w<n)next=['Write missing scripts',onBoard(writeMissing)];
+  else if(a<n)next=['Approve all scenes',onBoard(approveAll)];
+  else if(v<n)next=['Draft remaining clips',sure('Queue draft clips for every scene that has none? With cloud rendering this costs money.',onBoard(()=>renderRemaining(true)))];
+  else if(d)next=['Make drafts final',sure('Render every draft again at full size? With cloud rendering this costs money.',onBoard(renderFinals))];
+  else if(!p.film)next=['Join the film',onBoard(joinFilm)];
+  else next=['Watch the film',()=>{go('board');const v=main.querySelector('video[controls]');if(v){const a=v.closest('details');if(a)a.open=true;v.scrollIntoView({behavior:'smooth',block:'center'});v.play().catch(()=>{})}}];
+  return {steps,next};
+}
+let railSig='';
+function drawRail(){
+  if(!S.project){rail.innerHTML='';return}
+  const {steps,next}=state(),sig=JSON.stringify([S.project.id,steps,next[0]]);
+  if(sig===railSig)return;railSig=sig;
+  const now=steps.findIndex((s,i)=>!s[1]&&i!==1);
+  rail.innerHTML=`<ol>${steps.map((s,i)=>`<li class="${s[1]?'done':i===now?'now':''}"><button data-go="${s[3]}">${s[1]?'✓ ':''}${s[0]}<span>${esc(s[2])}</span></button></li>`).join('')}</ol>
+  <div class="acts"><button class="b p" id="rNext">${next[0]} →</button><button class="b" id="rPlay" ${S.project.beats.length?'':'disabled'}>▶ Preview</button><button class="b" id="rCmd">Search<kbd>Ctrl K</kbd></button></div>`;
+  rail.querySelectorAll('[data-go]').forEach(e=>e.onclick=()=>go(e.dataset.go));
+  $('#rNext').onclick=()=>state().next[1]();
+  $('#rPlay').onclick=()=>play(0);
+  $('#rCmd').onclick=openCmd;
+}
+
+/* ---------- timeline ---------- */
+function drawTimeline(){
+  const grid=main.querySelector('.grid');
+  if(S.tab!=='board'||!S.project||!grid)return;
+  const b=S.project.beats;
+  const cls=x=>beatJobs(x.id).length?'run':x.videos.length?'s3':x.approved?'s2':written(x)?'s1':'';
+  const html=`<div class="strip">${b.map((x,i)=>`<button class="${cls(x)}" style="flex-grow:${beatSecs(x)}" data-id="${esc(x.id)}" title="${i+1}. ${esc(x.title)} (${beatSecs(x)} s)" aria-label="Open scene ${i+1}">${b.length<=40?i+1:''}</button>`).join('')}</div>
+    <div class="key"><span><i style="background:#232a3b"></i>no script</span><span><i style="background:#3b4764"></i>script</span><span><i style="background:#8a6428"></i>approved</span><span><i style="background:#1f7a55"></i>has clip</span><span>Width = clip length</span></div>`;
+  let t=main.querySelector('#tl');
+  if(!t){t=document.createElement('div');t.id='tl';grid.before(t)}
+  if(t._h!==html){t._h=html;t.innerHTML=html;t.querySelectorAll('[data-id]').forEach(e=>e.onclick=()=>openBeat(e.dataset.id))}
+  grid.querySelectorAll('.scene:not([tabindex])').forEach(c=>{c.tabIndex=0;c.setAttribute('role','button');
+    c.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();c.click()}};
+    c.onpointermove=e=>{const r=c.getBoundingClientRect();c.style.setProperty('--mx',e.clientX-r.left+'px');c.style.setProperty('--my',e.clientY-r.top+'px')}});
+}
+const refresh=()=>{drawRail();drawTimeline()};
+new MutationObserver(refresh).observe(main,{childList:true,subtree:true});
+new MutationObserver(refresh).observe(document.getElementById('jobs'),{childList:true});
+
+/* ---------- command search ---------- */
+const cmd=document.getElementById('cmd'),q=cmd.querySelector('input'),ul=cmd.querySelector('ul');
+let list=[],sel=0;
+function commands(){
+  const out=[['Go to Story',()=>go('story')],['Go to Storyboard',()=>go('board')],['Go to Music',()=>go('score')],['Go to Setup',()=>go('setup')],['New film',newProject]];
+  if(!S.project||!S.project.beats.length)return out;
+  out.push(['Preview in screening room',()=>play(0)],['Add a scene',onBoard(addScene)],['Write missing scripts',onBoard(writeMissing)],['Split long dialogue',onBoard(splitSpeech)],
+    ['Plan positions and shots',onBoard(stagingPlan)],['Choose the camera for each scene',onBoard(()=>directorPass(true))],['Check continuity',onBoard(continuityCheck)],
+    ['Make all missing stills',sure('Queue a still for every scene that has none?',onBoard(imagesAll))],['Approve all scenes',onBoard(approveAll)],
+    ['Draft remaining clips',sure('Queue draft clips? With cloud rendering this costs money.',onBoard(()=>renderRemaining(true)))],
+    ['Join into one film',onBoard(joinFilm)],['Film settings',onBoard(filmSettings)],['Make subtitles',onBoard(makeSubs)],['Export for editor',onBoard(editorExport)]);
+  S.project.beats.forEach((b,i)=>out.push([`Scene ${i+1}: ${b.title}`,onBoard(()=>openBeat(b.id))]));
+  return out;
+}
+function drawCmd(){
+  const words=q.value.toLowerCase().split(/\s+/).filter(Boolean);
+  list=commands().filter(c=>words.every(w=>c[0].toLowerCase().includes(w)));
+  sel=Math.max(0,Math.min(sel,list.length-1));
+  ul.innerHTML=list.map((c,i)=>`<li class="${i===sel?'on':''}" data-i="${i}">${esc(c[0])}</li>`).join('')||'<li class="mute">Nothing matches.</li>';
+  const on=ul.querySelector('.on');if(on)on.scrollIntoView({block:'nearest'});
+}
+function openCmd(){if(cmd.open||pv.open||document.querySelector('dialog[open]'))return;q.value='';sel=0;drawCmd();cmd.showModal();q.focus()}
+function run(i){const c=list[i];if(!c)return;cmd.close();c[1]()}
+q.oninput=()=>{sel=0;drawCmd()};
+q.onkeydown=e=>{if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();sel=(sel+(e.key==='ArrowDown'?1:-1)+list.length)%(list.length||1);drawCmd()}else if(e.key==='Enter'){e.preventDefault();run(sel)}};
+ul.onclick=e=>{const l=e.target.closest('[data-i]');if(l)run(+l.dataset.i)};
+cmd.onclick=e=>{if(e.target===cmd)cmd.close()};
+
+/* ---------- screening room: plays clips, stills and title cards in story order ---------- */
+const pv=document.getElementById('pv');
+let at=0,clock=0,last=0,raf=0,paused=false;
+function play(i){
+  const b=S.project&&S.project.beats;if(!b||!b.length)return;
+  if(!pv.open){
+    pv.innerHTML=`<div class="bars">${b.map(x=>`<i style="flex-grow:${beatSecs(x)}"><b></b></i>`).join('')}</div>
+      <div class="top"><span class="who"></span><span>Preview · not the joined film</span></div><div class="pv-screen"></div><div class="sub"></div>
+      <div class="ctr"><button class="b s" data-a="-1">‹ Previous</button><button class="b s" data-a="0">Pause</button><button class="b s" data-a="1">Next ›</button><button class="b s" data-a="x">Close</button></div>`;
+    pv.querySelectorAll('[data-a]').forEach(e=>e.onclick=()=>act(e.dataset.a));
+    pv.showModal();
+  }
+  show(i);cancelAnimationFrame(raf);last=performance.now();raf=requestAnimationFrame(tick);
+}
+function show(i){
+  const b=S.project.beats;if(i>=b.length){pv.close();return}
+  at=Math.max(0,i);clock=0;paused=false;pv.classList.remove('paused');pv.querySelector('[data-a="0"]').textContent='Pause';
+  const x=b[at],scr=pv.querySelector('.pv-screen');
+  if(x.selected_video){
+    scr.innerHTML=`<video src="${media('videos',x.selected_video)}" playsinline></video>`;
+    const v=scr.firstChild;v.onended=()=>{if(v.isConnected)show(at+1)};
+    v.onerror=()=>{if(v.isConnected)scr.innerHTML='<div class="pv-card"><p>This clip could not be played.</p></div>'};
+    v.play().catch(()=>{v.muted=true;v.play().catch(()=>{})});
+  }else if(x.selected_image)scr.innerHTML=`<img alt="" style="--d:${beatSecs(x)}s" src="${media('images',x.selected_image)}">`;
+  else scr.innerHTML=`<div class="pv-card"><h3>${esc(x.title)}</h3><p>${esc(x.summary||'')}</p></div>`;
+  pv.querySelector('.who').textContent=`Scene ${at+1} of ${b.length} · ${x.title}`;
+  pv.querySelectorAll('.bars b').forEach((e,k)=>e.style.width=k<at?'100%':'0');
+  pv.querySelector('.sub').textContent='';
+}
+function tick(t){
+  if(!pv.open)return;
+  const x=S.project.beats[at],v=pv.querySelector('video'),dt=(t-last)/1000;last=t;
+  if(!paused&&!v)clock+=dt;
+  const dur=v&&v.duration?v.duration:beatSecs(x),now=v?v.currentTime:clock,f=Math.min(1,now/dur);
+  const bar=pv.querySelectorAll('.bars b')[at];if(bar)bar.style.width=f*100+'%';
+  const lines=(x.dialogue||'').split('\n').filter(l=>l.trim());
+  const s=pv.querySelector('.sub'),line=lines[Math.min(lines.length-1,Math.floor(f*lines.length))]||'';
+  if(s.textContent!==line)s.textContent=line;
+  if(!v&&clock>=dur)show(at+1);
+  raf=requestAnimationFrame(tick);
+}
+function act(a){
+  if(a==='x')return pv.close();
+  if(a!=='0')return show(at+ +a);
+  paused=!paused;pv.classList.toggle('paused',paused);pv.querySelector('[data-a="0"]').textContent=paused?'Play':'Pause';
+  const v=pv.querySelector('video');if(v)paused?v.pause():v.play();
+}
+pv.onclose=()=>{cancelAnimationFrame(raf);pv.innerHTML=''};
+window.addEventListener('keydown',e=>{
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();openCmd();return}
+  if(!pv.open)return;
+  e.stopImmediatePropagation();   // keep Esc and arrows from reaching the scene panel behind
+  if(pv.open){if(e.key===' '){e.preventDefault();act('0')}else if(e.key==='ArrowLeft')act('-1');else if(e.key==='ArrowRight')act('1')}
+},true);
+refresh();
+})();
+</script>
+
 </body>
 </html>

@@ -44,6 +44,11 @@ BODY_LORA = re.compile(r"breast|boob|bust|butt|nsfw|nude|naked|porn|body.?slider
 
 def norm_age(value):
     v = str(value or "").strip().lower()
+    if v in ("newborn", "infant", "baby", "toddler"):
+        return "child"
+    if v.isdigit():
+        n = int(v)
+        return "child" if n < 13 else "teen" if n < 18 else "young adult" if n < 35 else "adult" if n < 55 else "older"
     return {"kid": "child", "childhood": "child", "teenager": "teen", "young": "young adult",
             "youth": "young adult", "old": "older", "elderly": "older"}.get(v, v if v in AGES else "")
 
@@ -179,10 +184,17 @@ def selected_refs(proj, beat):
     A person who has a full-length photo for the scene's outfit carries it as body_file."""
     by_id = {r["id"]: r for r in proj.get("refs", [])}
     chosen = []
+    cast = [c for c in beat.get("characters") or [] if char_name(c)]
     for i in beat.get("refs", []):
         if i not in by_id:
             continue
+        # an automatic tick for someone who is not in the scene would put them in the shot
+        if (by_id[i].get("kind") == "person" and cast and not beat.get("refs_manual")
+                and not any(same_person(by_id[i]["name"], c) for c in cast)):
+            continue
         for x in expand_ref(by_id[i]):
+            if x.get("age"):
+                x = {**x, "age": norm_age(x["age"]) or x["age"]}
             if by_id[i].get("kind") == "person":
                 body = pick_body(proj, beat, by_id[i])
                 if body:
@@ -424,7 +436,7 @@ FIXES = {  # "What went wrong?": key -> (label, sentence added to this scene's p
     "face": ("Face drifted", "Keep every face exactly as in the reference photos: the same facial structure, skin tone and hair in every frame.", True, False),
     "outfit": ("Wrong outfit", "Each person wears exactly the clothes described and shown in the reference pictures in every frame: nothing is added, removed or changed.", True, False),
     "positions": ("Positions flipped", "Keep the positions fixed: who stands or sits on which side stays the same in every frame; nobody swaps places and nothing is mirrored.", False, False),
-    "speech": ("Extra speech", "Only the lines given above are spoken, each once, by the person named. No other words, no murmuring, no repeated lines, no speech in any other language; every other mouth stays closed.", True, True),
+    "speech": ("Extra speech", "Each line is spoken once, by the person named; every other mouth stays closed.", True, True),
 }
 
 
@@ -442,6 +454,41 @@ def short_clip(planned, real):
 
 
 IMAGE_PROMPT_HINT = re.compile(r'high_level_description|compositional_deconstruction|"?style_description"?\s*:|\bbbox\b', re.I)
+
+
+_QUOTED = re.compile(r'["\u201c][^"\u201c\u201d]*\s[^"\u201c\u201d]*["\u201d]')
+_SIGN = re.compile(r"\b(reads?|reading|sign|label|caption|written|printed|says on)\b", re.I)
+_LAUGHS = [(r"\bmid-laugh\b", "mid-smile"), (r"\blaughing( openly| out loud| loudly)?\b", "smiling broadly"),
+           (r"\blaughs( openly| out loud| loudly)?\b", "smiles broadly")]
+
+
+def quiet_text(text):
+    """For a clip with no dialogue: H3 voices any question, quoted line or laugh it reads, so take them out."""
+    out = []
+    for sent in re.split(r'(?<=[.!?\u0964])\s+|(?<=[.!?\u0964]["\u201d])\s+', str(text or "").strip()):
+        bare = sent.rstrip(' ."\u201d')
+        if bare.endswith("?"):
+            continue
+        if _QUOTED.search(sent) and not _SIGN.search(sent):
+            continue
+        for pat, repl in _LAUGHS:
+            sent = re.sub(pat, repl, sent, flags=re.I)
+        if sent:
+            out.append(sent)
+    return " ".join(out)
+
+
+def drop_repeated_lines(text, dialogue):
+    """Take out quoted copies of the dialogue lines from a description, and wording that works against lip sync."""
+    plain = lambda t: " ".join(re.findall(r"[^\s.,!?;:'\u2019\u2018\"\u201c\u201d\u0964\u2026-]+", str(t).lower()))
+    lines = [plain(w) for _, _, w in parse_dialogue(dialogue)]
+
+    def cut(m):
+        said = plain(m.group(1))
+        return "." if said and any(said in line or line in said for line in lines if line) else m.group(0)
+    out = re.sub(r'\s*[:,]?\s*["\u201c]([^"\u201c\u201d]+)["\u201d]', cut, str(text or ""))
+    out = re.sub(r",?\s*(?:with )?(?:her|his|their) lips barely (?:moving|parting)", "", out, flags=re.I)
+    return re.sub(r"\.(\s*\.)+", ".", out).strip()
 
 
 def looks_like_image_prompt(text):
@@ -462,6 +509,47 @@ def chain_depth(proj, i, continues, limit=0):
     return n
 
 
+ANIMATED = re.compile(r"\b(animat\w*|anime|cartoon|illustrat\w*|claymation|stop[- ]motion|watercolou?r|2d|cel[- ]shaded)\b", re.I)
+
+
+def spoken_words(words, table=None):
+    """A line as the guide wants it inside <d>: basic punctuation only, ending in . ? or !"""
+    w = apply_say_as(str(words).strip().strip('"“”'), table)
+    w = re.sub(r"[~•*_\U0001F000-\U0001FAFF\u2600-\u27BF]", "", w)
+    w = re.sub(r"\s*(?:\.{2,}|…)\s*", ", ", w)
+    w = re.sub(r"([?!])[?!.।]*", r"\1", w)
+    w = " ".join(w.split()).rstrip(" ,;:-—।॥.")
+    return w if w.endswith(("?", "!")) else w + "."
+
+
+def performance_prose(beat, tag=lambda t: t):
+    """The performance timeline in playback order, worded without timestamps (the guide times only shot cuts)."""
+    p = beat.get("performance") or {}
+    out = []
+    for key, lead in zip(PERF_KEYS, ("At the start", "Midway through", "By the end")):
+        text = single_clip(str(p.get(key) or "").strip()).rstrip(".")
+        if text:
+            out.append(f"{lead}: {tag(text)}.")
+    if len(out) > 1:
+        out.append("Each change happens gradually within the one continuous take.")
+    return " ".join(out)
+
+
+def wardrobe_of(text):
+    """'Maya: orange kurta; Raj: grey t-shirt' -> ([(name, clothes)], whatever is not in that form)."""
+    pairs, rest = [], []
+    for part in str(text or "").split(";"):
+        name, sep, clothes = part.partition(":")
+        if sep and clothes.strip() and len(name.split()) <= 4:
+            pairs.append((name.strip(), clothes.strip().rstrip(".")))
+        elif part.strip() and pairs:
+            name, clothes = pairs[-1]
+            pairs[-1] = (name, f"{clothes}, {part.strip().rstrip('.')}")
+        elif part.strip():
+            rest.append(part.strip())
+    return pairs, "; ".join(rest)
+
+
 def compose_prompt(proj, beat, members, continued, frame_picture, voices=None, timeline=True, match_picture=None,
                    end_picture=None):
     """Build the six-section MiniMax H3 full-reference prompt.
@@ -469,6 +557,18 @@ def compose_prompt(proj, beat, members, continued, frame_picture, voices=None, t
     members: the ticked references in the order their pictures are connected (<Picture 1>, <Picture 2>...).
     """
     beat = clothes_beat(proj, beat)
+    cast = [c for c in beat.get("characters") or [] if char_name(c)]
+    if beat.get("blocking"):  # positions of people who are not in the scene would put them in the shot
+        beat = {**beat, "blocking": {k: v for k, v in beat["blocking"].items() if any(same_person(k, c) for c in cast)}}
+    absent = {n.split()[0].lower() for n in (char_name(r.get("name", "")) for r in proj.get("refs", [])
+                                           if r.get("kind") == "person") if n}
+    absent -= {char_name(c).lower().split()[0] for c in cast}
+
+    def present_only(text):
+        """Drop sentences that say an absent person is off screen: naming them invites them in."""
+        return " ".join(s for s in re.split(r"(?<=[.!?])\s+", str(text or "").strip())
+                        if not (re.search(r"off[- ]?screen", s, re.I)
+                                and any(re.search(rf"(?<!\w){re.escape(n)}(?!\w)", s, re.I) for n in absent)))
     files = member_files(members)
     people = [c for c in members if c.get("kind") != "place"]
     firsts = [c["name"].split()[0].lower() for c in people if c["name"].split()]
@@ -477,7 +577,8 @@ def compose_prompt(proj, beat, members, continued, frame_picture, voices=None, t
         name = c["name"].strip()
         tags[name] = f"<Subject {i + 1}>"
         first = name.split()[0]
-        if c.get("kind") != "place" and firsts.count(first.lower()) == 1:
+        generic = first.lower() in ("wall", "framed", "portrait", "family", "photo", "picture", "old", "the")
+        if c.get("kind") != "place" and firsts.count(first.lower()) == 1 and not generic:
             tags.setdefault(first, f"<Subject {i + 1}>")
 
     def tagged(text):
@@ -533,20 +634,25 @@ def compose_prompt(proj, beat, members, continued, frame_picture, voices=None, t
                 next((f"<Subject {i + 1}>" for i, c in enumerate(members)
                       if c.get("kind") != "place" and same_person(v["name"], c["name"])), v["name"])
             sid = sid_of.get(v["name"].lower(), "S1")
-            vdefs.append(f"<Audio {v['n']}> is the voice-timbre reference for {who} ({sid}): {who} speaks their line in that voice.")
-            vkeep.append(f"<Audio {v['n']}>: reference - the voice timbre of {who} only; the words come from the line in "
-                         f"this prompt, said once. Nothing that is said in the sample itself is repeated.")
+            vdefs.append(f"<Audio {v['n']}> is the voice-timbre reference for {who} ({sid}).")
+            vkeep.append(f"<Audio {v['n']}>: reference - {who} follows its voice timbre and delivery without copying the "
+                         f"original signal; none of the words in the sample are carried over.")
     present = " and ".join(f"<Subject {i + 1}>" for i, c in enumerate(members) if c.get("kind") != "place")
-    task = "keyframe completion + reference generation" if continued and frame_picture else "reference generation"
+    task = "keyframe completion + reference generation" if (continued and frame_picture) or end_picture else "reference generation"
     if vdefs:
         task += " + audio reference"
     has_speech = bool(parse_dialogue(beat.get("dialogue", "")))
-    clean = (lambda t: single_clip(without_speech(t))) if has_speech else single_clip
-    plain = lambda t: "" if looks_like_image_prompt(t) else t  # an image prompt must never leak into the video prompt
+    clean = (lambda t: single_clip(without_speech(drop_repeated_lines(t, beat.get("dialogue", ""))))) if has_speech else (lambda t: quiet_text(single_clip(t)))
+    plain = lambda t: "" if looks_like_image_prompt(t) else present_only(t)  # an image prompt must never leak into the video prompt
     head = ["subject_definitions:", *defs, *vdefs, "",
             "summary:",
-            f"[{task}] {tagged(clean(plain(beat.get('summary')) or beat.get('title') or 'A single scene')).rstrip('.')}. "
-            f"The scene features {present or 'the described setting'}.", "",
+            f"[{task}] {tagged(clean(plain(beat.get('summary'))) or beat.get('title') or 'A single scene').rstrip('.')}. "
+            f"The single shot features {present or 'the described setting'}"
+            + "".join(f" in <Subject {i + 1}>" for i, c in enumerate(members) if c.get("kind") == "place")
+            + "."
+            + (f" It begins from <Picture {frame_picture}>." if continued and frame_picture else "")
+            + (f" It ends on <Picture {end_picture}>." if end_picture else "")
+            + "".join(f" <Audio {v['n']}> guides a speaking voice." for v in (voices or []) if vdefs), "",
             "retention_analysis:", *keep, *vkeep, ""]
 
     legacy = "" if beat.get("action") else (beat.get("legacy_prompt") or "").strip()
@@ -560,75 +666,91 @@ def compose_prompt(proj, beat, members, continued, frame_picture, voices=None, t
                     "", "non_diegetic_music: N/A"]
         return "\n".join(out)
 
-    lines = parse_dialogue(beat.get("dialogue", ""))
-    speakers = {}
-    spoken = []
     lang = proj.get("language") or "Hindi"
-    seconds = clip_seconds(proj, beat)
-    cleaned = []
-    for speaker, note, words in lines:
-        words = apply_say_as(words.strip().strip('"“”'), proj.get("say_as"))
-        if not re.search(r"[.?!।…]$", words):
-            words += "।" if lang.lower().startswith("hi") else "."
-        cleaned.append((speaker, note, words, speech_seconds(words, lang)))
-    total = sum(c[3] for c in cleaned) + SPEECH_GAP * max(0, len(cleaned) - 1)
-    cursor = max(0.0, min(SPEECH_LEAD_IN, seconds - total - 0.3))
-    first_start = cursor
-    for speaker, note, words, dur in cleaned:
-        sid = speakers.setdefault(speaker.lower(), f"S{len(speakers) + 1}")
+    speakers, spoken = {}, []
+    listed = [str(c) for c in beat.get("characters") or []]
+    for speaker, note, words in parse_dialogue(beat.get("dialogue", "")):
+        words = spoken_words(words, proj.get("say_as"))
         tag = next((t for n, t in tags.items() if n.lower() == speaker.lower()), None) or \
             next((f"<Subject {i + 1}>" for i, c in enumerate(members)
                   if c.get("kind") != "place" and same_person(speaker, c["name"])), None)
-        who = f"{tag} ({sid})" if tag else f"{speaker} ({sid})"
-        manner = f", {tagged(note).rstrip('.')}," if note else ""
-        end = min(float(seconds), cursor + dur)
-        spoken.append(f"({cursor:.1f}-{end:.1f}s) {who}{manner} says, <d>[{lang}] {words}</d>")
-        cursor = end + SPEECH_GAP
-    last_end = max(first_start, cursor - SPEECH_GAP)
+        sid = speakers.setdefault(tag or speaker.lower(), f"S{len(speakers) + 1}")
+        off = bool(listed) and not tag and not any(same_person(speaker, c) for c in listed)
+        who = f"{tag or speaker} ({sid})" + (" off-screen" if off else "")
+        voice = next((v for v in voices or [] if same_person(speaker, v["name"])), None)
+        timbre = f", in the voice timbre referenced from <Audio {voice['n']}>" if voice else ""
+        manner = f", {tagged(note).rstrip('.')}" if note else ""
+        aside = timbre + manner + ("," if timbre or manner else "")
+        lead = "Early in the shot, " if not spoken else "After a brief pause, "
+        spoken.append(f"{lead}{who}{aside} says, <d>[{lang}] {words}</d>")
 
     action = tagged(clean(plain(beat.get("action")) or plain(beat.get("summary")) or beat.get("title") or "")).strip()
     if not action:
         raise RuntimeError("This scene has no action description yet. Write the script first.")
-    opening = f"The shot begins from <Picture {frame_picture}>. " if continued and frame_picture else ""
+
+    parts = []
+    if continued and frame_picture:
+        parts.append(f"The shot begins from <Picture {frame_picture}>.")
     stage = staging.short_text(proj, beat) if (beat.get("blocking") or beat.get("shot_size") or beat.get("move")) else ""
     if stage:
-        parts = [opening, tagged(stage).rstrip() + " "]
-    else:
-        parts = [opening, f"{beat.get('shot', '').rstrip('.')}. " if beat.get("shot") else ""]
+        parts.append(tagged(stage).strip())
+    elif beat.get("shot"):
+        parts.append(f"{beat['shot'].rstrip('.')}.")
     if beat.get("location"):
-        parts.append(f"Setting: {beat['location'].rstrip('.')}. ")
-    if beat.get("wardrobe"):
-        wardrobe_text = re.sub(r'\bnow\s+(?=wearing|dressed)', '', beat['wardrobe'], flags=re.I)
-        parts.append(f"{tagged(wardrobe_text).rstrip('.')}. ")
-    perf = performance_text(beat, seconds, tagged)
-    if perf:  # the performance timeline sets the order of expressions and movements; the action is the setup
-        parts.append(action.rstrip(".") + ". " + perf)
-    else:
-        parts.append((timed_action(action, clip_seconds(proj, beat)) if timeline else action.rstrip(".") + ". "))
+        place = next((f" in <Subject {i + 1}>" for i, c in enumerate(members) if c.get("kind") == "place"), "")
+        parts.append(f"The setting is {beat['location'].rstrip('.')}{place}.")
+
+    # each subject at first appearance: who they are and what they wear
+    worn, other = wardrobe_of(re.sub(r"\bnow\s+(?=wearing|dressed)", "", beat.get("wardrobe") or "", flags=re.I))
+    for i, c in enumerate(members):
+        if c.get("kind") == "place":
+            continue
+        clothes = next((w for n, w in worn if same_person(n, c["name"])), "")
+        worn = [(n, w) for n, w in worn if not same_person(n, c["name"])]
+        look = c.get("look", "").strip().rstrip(".")
+        clothes = re.sub(r"^(?:wearing|wears)\s+", "", clothes, flags=re.I)
+        parts.append(f"<Subject {i + 1}>, the {_who(c)}" + (f", {look}" if look else "")
+                     + (f", is in the shot, wearing {clothes}." if clothes else ", is in the shot."))
+    parts += [f"{tagged(n)} wears {w}." for n, w in worn]
+    if other:
+        parts.append(f"{tagged(other).rstrip('.')}.")
+
+    parts.append(action.rstrip(".") + ("" if action.endswith(("?", "!")) else "."))
+    perf = performance_prose(beat, tagged)
+    if perf:
+        parts.append(perf)
     if beat.get("camera"):
-        parts.append(f"{tagged(single_clip(beat['camera'])).rstrip('.')}. ")
+        parts.append(f"{tagged(single_clip(beat['camera'])).rstrip('.')}.")
     if spoken:
-        parts.append(" ".join(spoken) + f" Everyone speaks only {lang}: not a single word of English or any other "
-                     f"language is spoken. The words inside the <d> tags are the only speech in this clip, each said once, "
-                     f"at the times given. Before {first_start:.1f}s, between the lines and from {last_end:.1f}s to the end "
-                     f"nobody says anything: no extra words, murmurs, humming or invented dialogue, and lips stay closed.")
+        parts += spoken
+        count = "This is the only spoken line" if len(spoken) == 1 else "These are the only spoken lines"
+        parts.append(f"{count}, each said once; mouths are otherwise closed.")
     else:
-        parts.append("Nobody speaks in this clip: every mouth stays closed, with no lip movement and no voices; only room sound and natural ambience.")
+        parts.append("The moment is silent: lips stay still and closed, and only the room and physical movement are heard.")
     if end_picture:
-        parts.append(f" The shot ends on <Picture {end_picture}>.")
-    parts.append(" " + avoid_line(proj, beat))
-    fixes = [FIXES[k][1] for k in fix_keys(beat)]
-    if fixes:
-        parts.append(" Important: " + " ".join(fixes))
+        parts.append(f"The shot ends on <Picture {end_picture}>.")
+
+    hold = ["It is one continuous take"]
+    if beat.get("wardrobe") or beat.get("outfits"):
+        hold.append("clothing stays the same throughout")
+    if beat.get("blocking"):
+        hold.append("everyone keeps their side of the frame")
+    hold.append("the picture carries no added text, subtitles or logos")
+    parts.append(", ".join(hold) + ".")
+    extra = [x.strip() for x in re.split(r"[,\n;]", proj.get("avoid") or "") if x.strip()]
+    if extra:
+        parts.append("The shot contains none of the following: " + ", ".join(extra) + ".")
+    parts += [FIXES[k][1] for k in fix_keys(beat)]
 
     style = (proj_style(proj) or clean_style(proj.get("style_pref") or "", cast_names(proj)) or "Cinematic realism").strip().rstrip(".")
+    medium = "animated" if ANIMATED.search(style) else "live-action"
+    sound = (beat.get("sound") if spoken else quiet_text(beat.get("sound"))) or "Quiet natural ambience matching the location."
     return "\n".join(head + [
         "detailed_description:",
-        f"The target video is live-action. {style}.",
-        "[Shot 1] " + "".join(parts).strip(), "",
-        "overall_soundscape: " + (beat.get("sound") or "Quiet natural ambience matching the location.")
-        + (" No voices or speech in the ambience apart from the dialogue lines." if spoken else ""), "",
-        "non_diegetic_music: N/A",
+        f"The target video is {medium}. {style}.",
+        "[Shot 1] " + " ".join(p for p in parts if p), "",
+        "overall_soundscape:", sound, "",
+        "non_diegetic_music:", "N/A",
     ])
 
 
