@@ -550,6 +550,30 @@ def comfy_error_text(r):
     return "; ".join(p for p in parts if p) or r.text[:500]
 
 
+RENDER_TIMES = DATA / "render_times.json"
+
+
+def _render_avg(kind):
+    """The average of the last few finished renders of this kind (seconds), or 0 when there is no history yet."""
+    try:
+        v = json.loads(RENDER_TIMES.read_text(encoding="utf-8")).get(kind) or []
+        return sum(v) / len(v) if v else 0
+    except Exception:
+        return 0
+
+
+def _render_done(kind, secs):
+    try:
+        try:
+            d = json.loads(RENDER_TIMES.read_text(encoding="utf-8"))
+        except Exception:
+            d = {}
+        d[kind] = (d.get(kind) or [])[-4:] + [round(secs, 1)]
+        RENDER_TIMES.write_text(json.dumps(d), encoding="utf-8")
+    except Exception:
+        pass  # a missing time history only means no estimate
+
+
 def comfy_run(wf, job, timeout=3 * 3600):
     url = comfy_url()
     try:
@@ -582,11 +606,19 @@ def comfy_run(wf, job, timeout=3 * 3600):
                         msg = f"ComfyUI error in node {d.get('node_id')} ({d.get('node_type')}): {d.get('exception_message', '').strip()}"
                 raise RuntimeError(msg)
             if entry.get("outputs"):
+                _render_done(job.get("kind", ""), time.time() - t0)
+                job["progress"] = 1.0
                 return entry["outputs"]
             if st.get("completed"):
                 raise RuntimeError("ComfyUI finished but produced no output. Check the workflow has a Save node.")
         el = int(time.time() - t0)
-        job["message"] = f"ComfyUI rendering... {el // 60}m {el % 60:02d}s"
+        avg = _render_avg(job.get("kind", ""))
+        if avg:  # about how long this kind of render took before: shown as a bar and "about N min left"
+            job["progress"] = min(0.95, el / avg)
+            left = max(0, int(avg - el))
+            job["message"] = f"ComfyUI rendering... {el // 60}m {el % 60:02d}s" + (f" (about {max(1, round(left / 60))} min left)" if left > 20 else " (almost done)")
+        else:
+            job["message"] = f"ComfyUI rendering... {el // 60}m {el % 60:02d}s"
         if time.time() - t0 > timeout:
             raise RuntimeError("Timed out waiting for ComfyUI.")
         time.sleep(1.5)
@@ -675,12 +707,25 @@ PH3_NODE = "PH3ImageConditioning"
 PH3_PIC = re.compile(r"(?:^|\.)image_(\d+)$")
 
 
+IMG_FILE = re.compile(r"\.(png|jpe?g|webp|bmp|gif|tiff?)$", re.I)
+
+
+def is_image_input(n):
+    """A node that takes a picture file name: a Load Image node, or a node (such as a crop/rotate/pad box) with an
+    "image" field that holds a file name."""
+    c = n.get("class_type", "").lower().replace(" ", "")
+    if "mask" in c:
+        return False
+    v = (n.get("inputs") or {}).get("image")
+    return isinstance(v, str) and ("loadimage" in c or bool(IMG_FILE.search(v.strip())))
+
+
 def _upstream_loader(wf, nid, depth=0):
     """Follow a picture link back to the Load Image node that supplies it."""
     n = wf.get(nid)
     if not n or depth > 8:
         return None
-    if "loadimage" in n["class_type"].lower().replace(" ", "") and isinstance(n["inputs"].get("image"), str):
+    if is_image_input(n):
         return nid
     for k, v in n.get("inputs", {}).items():
         if isinstance(v, list) and len(v) == 2 and isinstance(v[0], str) and k.lower().startswith("image"):
@@ -710,6 +755,19 @@ def _unlink_ph3_picture(wf, loader):
         if n.get("class_type") != PH3_NODE:
             continue
         for k, v in list(n["inputs"].items()):
+            if PH3_PIC.search(k) and isinstance(v, list) and len(v) == 2 and _upstream_loader(wf, v[0]) == loader:
+                n["inputs"].pop(k)
+
+
+def _is_linked(wf, loader):
+    return any(isinstance(v, list) and len(v) == 2 and v[0] == loader
+               for n in wf.values() for v in n.get("inputs", {}).values())
+
+
+def _unlink_picture_slot(wf, loader):
+    """Remove the "images.image_N" / "image_N" inputs that take their picture from this node."""
+    for n in wf.values():
+        for k, v in list(n.get("inputs", {}).items()):
             if PH3_PIC.search(k) and isinstance(v, list) and len(v) == 2 and _upstream_loader(wf, v[0]) == loader:
                 n["inputs"].pop(k)
 
@@ -764,9 +822,7 @@ def guess_mapping(slot, wf):
                     best, best_score = {"node": nid, "field": k}, s
     if best:
         g["prompt"] = best
-    loads = [nid for nid, n in order
-             if "loadimage" in n["class_type"].lower().replace(" ", "") and "mask" not in n["class_type"].lower()
-             and isinstance(n["inputs"].get("image"), str)]
+    loads = [nid for nid, n in order if is_image_input(n)]
     if slot == "image_ph3":
         pics = ph3_picture_nodes(wf)
         pn = next((nid for nid, n in wf.items() if n.get("class_type") == PH3_NODE), None)
@@ -875,8 +931,7 @@ def build_workflow(slot, prompt, refs=None, image=None, width=None, height=None,
         # any Load Image still in use that we did not fill gets a blank picture instead of a missing file
         blank = None
         for nid, n in wf.items():
-            if "loadimage" in n["class_type"].lower().replace(" ", "") and "mask" not in n["class_type"].lower() \
-                    and isinstance(n["inputs"].get("image"), str) and nid not in filled:
+            if is_image_input(n) and nid not in filled:
                 blank = blank or comfy_upload(gray_png(), "director_blank.png")
                 n["inputs"]["image"] = blank
     elif slots:
@@ -884,7 +939,15 @@ def build_workflow(slot, prompt, refs=None, image=None, width=None, height=None,
         if not files:
             files = [comfy_upload(gray_png(), "director_blank.png")]
         for i, r in enumerate(slots):
-            put(r, files[i] if i < len(files) else files[0])
+            if i < len(files):
+                put(r, files[i])
+                continue
+            # a slot with no picture for this scene: cut its link into the prompt node (images.image_N) so the model is not
+            # shown picture 1 again; if the workflow is wired some other way, fill it with picture 1 as before
+            _unlink_picture_slot(wf, m[r]["node"])
+            if _is_linked(wf, m[r]["node"]):
+                put(r, files[0])
+        wf = _prune_image_wf(wf)
     for n in list(wf.values()):
         for k, v in list(n.get("inputs", {}).items()):
             if k in ("seed", "noise_seed") and isinstance(v, (int, float)) and not isinstance(v, bool):
