@@ -624,7 +624,7 @@ function renderBoardInner(){
     const bj=beatJobs(b.id);
     const thumb=b.selected_video?`<video src="${media('videos',b.selected_video)}#t=0.1" muted preload="metadata" style="width:100%;height:100%;object-fit:cover"></video>`:b.selected_image?`<img src="${media('images',b.selected_image)}" loading="lazy">`:(b.action||b.legacy_prompt?'not rendered yet':'no script yet');
     return `<div class="scene ${S.open===b.id?'open':''}" onclick="openBeat('${b.id}')"><div class="thumb">${thumb}
-      <span class="num">${i+1}${b.link==='continue'&&i&&!startsFromStill(p,b)?' ↳':b.link==='match'&&i?' ≈':''}${startsFromStill(p,b)?' 🖼':''}</span><div class="badges">${bj.length?`<span class="badge run">⏳ ${esc(bj[0].kind)}</span>`:''}${isStale(i)?'<span class="badge w">previous changed</span>':''}${isStillStale(i)?'<span class="badge w" title="This still was made from an older still of the scene before it">still: previous changed</span>':''}${b.approved?'<span class="badge ok">✓ approved</span>':''}${b.still_ok?'<span class="badge ok">still ✓</span>':''}${b.videos.length?`<span class="badge v">🎬 ${b.videos.length}</span>`:''}${selRec(b)&&selRec(b).draft?'<span class="badge w" title="The chosen clip is a small draft">⚡ draft</span>':''}${b.risk&&b.risk.score>=3&&!b.videos.length?`<span class="badge w" title="${esc(b.risk.why.join('; '))}">⚠ risky</span>`:''}</div></div>
+      <span class="num">${i+1}${b.link==='continue'&&i&&!startsFromStill(p,b)?' ↳':b.link==='match'&&i?' ≈':''}${startsFromStill(p,b)?' 🖼':''}</span><div class="badges">${bj.length?`<span class="badge run">⏳ ${esc(bj[0].kind)}${bj[0].progress>0&&bj[0].status==='running'?' '+Math.round(bj[0].progress*100)+'%':''}</span>`:''}${isStale(i)?'<span class="badge w">previous changed</span>':''}${isStillStale(i)?'<span class="badge w" title="This still was made from an older still of the scene before it">still: previous changed</span>':''}${b.approved?'<span class="badge ok">✓ approved</span>':''}${b.still_ok?'<span class="badge ok">still ✓</span>':''}${b.videos.length?`<span class="badge v">🎬 ${b.videos.length}</span>`:''}${selRec(b)&&selRec(b).draft?'<span class="badge w" title="The chosen clip is a small draft">⚡ draft</span>':''}${b.risk&&b.risk.score>=3&&!b.videos.length?`<span class="badge w" title="${esc(b.risk.why.join('; '))}">⚠ risky</span>`:''}</div></div>
       <div class="t"><b>${esc(b.title)}</b><div class="tags">${tagChips(b)}</div><span>${esc(b.dialogue||b.summary)}</span></div></div>`}).join('')}</div>`;
 }
 const rewriteImages=guard(async()=>{if(!confirm('Rewrite the image prompt of every scene for the image model chosen in Setup? Dialogue, video prompts and the camera stay as they are.'))return;await api(`/api/projects/${P().id}/rewrite-images`,'POST');pollJobs()});
@@ -764,9 +764,10 @@ function drawFields(){
         <div class="hint">After editing the card, press “Rewrite this scene”.</div></details></div></details>
     <details class="dacc" data-dk="prompts" ${op('prompts',false)}><summary>Prompts <span class="sum">what the video and image models receive</span></summary><div class="dbody">
      <details id="dPromptBox"><summary>MiniMax prompt that will be sent</summary><div class="hint">What MiniMax receives, picture by picture. The numbers match &lt;Picture n&gt; in the prompt.</div><div id="dInputs" class="inputs"></div><pre class="prompt" id="dPrompt">…</pre>
+      <div class="row" style="gap:6px;margin:6px 0"><button class="b s" type="button" onclick="copyShown()">Copy</button><button class="b s" type="button" onclick="useAsOwn()" title="Puts this prompt into the box below so you can change it">Copy into my own prompt</button></div>
       <label>Your own prompt instead (leave empty to use the one above)</label><textarea data-f="prompt_override" style="min-height:70px">${esc(b.prompt_override)}</textarea></details>
     <details open><summary>Still image / LTX</summary>
-      <label>Image prompt <button class="b s" onclick="copyP('image_prompt')">copy</button></label><textarea data-f="image_prompt" style="min-height:100px">${esc(b.image_prompt)}</textarea>
+      <label>Image prompt <button class="b s" onclick="copyP('image_prompt')">copy</button></label><div class="hint">This prompt makes the still picture only. The video prompt is separate (above): changing this does not change the video.</div><textarea data-f="image_prompt" style="min-height:100px">${esc(b.image_prompt)}</textarea>
       <details id="sBox" ontoggle="if(this.open)loadStill()"><summary>Exactly what the still image model receives (${imgModelName()})</summary><div id="sPics" class="hint"></div><pre class="prompt" id="sPrompt" style="white-space:pre-wrap">…</pre><button class="b s" onclick="loadStill()">↻ Refresh</button></details>
       <label>LTX video prompt</label><div class="hint">Clapboard builds this in the LTX 2.5 style when the clip is rendered: shot and action first, then the camera, the spoken words in quotes, and the sound last. Type your own in <i>Your own prompt instead</i> below to use that.</div>
       <button class="b s" onclick="showLtx()">Show the LTX prompt</button><pre id="ltxShow" class="hint" style="white-space:pre-wrap;display:none;margin-top:6px"></pre>
@@ -815,7 +816,7 @@ const perfSummary=b=>{const p=b.performance||{};const n=['start','middle','end']
 const perfPreset=guard(async k=>{if(k==='')return;const x=PERF_PRESETS[+k],b=curBeat(),n=perfName(b),f=t=>t.replace(/\{n\}/g,n);
   S.project=await api(`/api/projects/${P().id}/beats/${b.id}`,'PATCH',{performance:{start:f(x.s),middle:f(x.m),end:f(x.e)}});drawFields();loadPrompt()});
 const clearPerf=guard(async()=>{S.project=await api(`/api/projects/${P().id}/beats/${curBeat().id}`,'PATCH',{performance:{}});drawFields();loadPrompt()});
-const loadPrompt=guard(async()=>{const id=S.open;if(!id)return;const r=await api(`/api/projects/${P().id}/beats/${id}/h3-prompt`);if(S.open===id&&$('#dPrompt')){$('#dPrompt').textContent=r.prompt||r.problem;const w=r.problem||r.warning;$('#dWarn').innerHTML=w?`<div class="warn">${esc(w)}</div>`:'';const ib=$('#dInputs');if(ib)ib.innerHTML=(r.inputs||[]).map(x=>`<div class="inp"><div class="th">${x.file&&x.folder?`<img src="${media(x.folder,x.file)}">`:`<span>${x.kind==='voice'?'🔊':'🎞'}</span>`}<b>${esc(String(x.n))}</b></div><small>${esc(x.label)}</small></div>`).join('')}});
+const loadPrompt=guard(async()=>{const id=S.open;if(!id)return;const r=await api(`/api/projects/${P().id}/beats/${id}/h3-prompt`);if(S.open===id&&$('#dPrompt')){$('#dPrompt').textContent=r.prompt||r.problem;$('#dPrompt').dataset.ok=r.prompt?'1':'';const w=r.problem||r.warning;$('#dWarn').innerHTML=w?`<div class="warn">${esc(w)}</div>`:'';const ib=$('#dInputs');if(ib)ib.innerHTML=(r.inputs||[]).map(x=>`<div class="inp"><div class="th">${x.file&&x.folder?`<img src="${media(x.folder,x.file)}">`:`<span>${x.kind==='voice'?'🔊':'🎞'}</span>`}<b>${esc(String(x.n))}</b></div><small>${esc(x.label)}</small></div>`).join('')}});
 function drawRefs(){
   const b=curBeat();if(!b||!$('#dRefs'))return;
   $('#dRefs').innerHTML=P().refs.map(r=>`<div class="chip ${b.refs.includes(r.id)?'on':''}" onclick="toggleRef('${r.id}')"><img src="${media('refs',r.file)}">${esc(r.name)}${r.kind!=='place'&&r.age!=='adult'?` <small>(${esc(r.age)})</small>`:''}</div>`).join('')||'<span class="mute">Add references on the Story tab.</span>';
@@ -829,7 +830,7 @@ function drawMedia(){
   const i=P().beats.indexOf(b);
   const showVid=b.selected_video&&b._view!=='image';
   const busy=beatJobs(b.id);
-  const sig=JSON.stringify([P().start_from_stills,b.fixes,b.still_ok,b.id,showVid,b.selected_video,b.selected_image,b.images,b.videos.map(v=>v.file),b.link,b.refs,isStale(i),busy.map(j=>j.message),i&&P().beats[i-1].selected_video]);
+  const sig=JSON.stringify([P().start_from_stills,b.fixes,b.still_ok,b.id,showVid,b.selected_video,b.selected_image,b.images,b.videos.map(v=>v.file),b.link,b.refs,isStale(i),busy.map(j=>j.message+Math.round(j.progress*20)),i&&P().beats[i-1].selected_video]);
   if($('#dMedia').dataset.sig===sig)return;
   $('#dMedia').dataset.sig=sig;
   const prev=i&&b.link==='continue'&&!ageJump(P().beats[i-1],b)&&!startsFromStill(P(),b)?P().beats[i-1]:null;
@@ -854,7 +855,7 @@ function drawMedia(){
       <button class="b s" title="Makes the selected clip about twice as large with a smooth resize and a light sharpen. It is not an AI upscaler." onclick="enhanceClip()">⤢ Upscale ×2</button>
       ${(b.fixes||[]).length?`<div class="hint">Corrections now in this scene's prompt: ${b.fixes.map(k=>FIXLABEL[k]||k).join(', ')} · <a href="#" onclick="clearFixes();return false">remove them</a></div>`:''}
       ${selRec(b).short?`<div class="warn">This clip came out shorter than planned (${selRec(b).real_seconds} s of ${selRec(b).seconds} s). Render it again.</div>`:''}</div>`:''}
-    ${busy.map(j=>`<div class="hint">⏳ ${esc(j.label)}: ${esc(j.message)}</div>`).join('')}`;
+    ${busy.map(j=>`<div class="hint">⏳ ${esc(j.label)}: ${esc(j.message)} <button class="b s cancelb" onclick="cancelJob('${j.id}')">✕ Cancel</button>${j.status==='running'?`<div class="bar${j.progress>0?'':' ind'}"><i style="width:${Math.round(j.progress*100)}%"></i></div>`:''}</div>`).join('')}`;
 }
 const FIXLABEL={face:'Face drifted',outfit:'Wrong outfit',positions:'Positions flipped',speech:'Extra speech'};
 const fixClip=guard(async()=>{const k=$('#fixSel').value;if(!k){toast2('Choose what went wrong first.');return}
@@ -892,6 +893,8 @@ function renderScore(){
 }
 function renderBoardIf(){if(S.tab==='board')renderBoard()}
 function copyP(k){navigator.clipboard.writeText(curBeat()[k]);toast2('Copied.')}
+function copyShown(){const p=$('#dPrompt');if(!p||!p.dataset.ok){toast2('There is no prompt to copy yet.');return}navigator.clipboard.writeText(p.textContent).then(()=>toast2('Copied.'),()=>toast2('Select the text and copy it by hand.'))}
+function useAsOwn(){const p=$('#dPrompt'),ta=document.querySelector('#drawer [data-f="prompt_override"]');if(!p||!p.dataset.ok||!ta){toast2('There is no prompt to copy yet.');return}if(ta.value.trim()&&!confirm('Replace the text in your own prompt box with the prompt above?'))return;ta.value=p.textContent;ta.dispatchEvent(new Event('change'));ta.focus();toast2('Copied into your own prompt. Edit it there: it will be used instead of the written one.')}
 
 /* ---------- LOOK: shot tags, accordions ---------- */
 const ABBR={'establishing wide':'EWS','wide':'WS','medium':'MS','medium close-up':'MCU','close-up':'CU','over-the-shoulder':'OTS','insert':'INS'};
@@ -946,8 +949,8 @@ async function pollJobs(){
   S.jobsLoaded=true;S.jobs=jobs;
   const running=jobs.filter(j=>j.status==='running'),queued=jobs.filter(j=>j.status==='queued'),recent=jobs.filter(j=>!['running','queued'].includes(j.status)).slice(-2);
   const show=[...running,...queued.slice(0,6),...recent],hid=Math.max(0,queued.length-6);
-  $('#jobs').innerHTML=show.length?show.map(j=>`<div class="job ${j.status}"><b>${esc(j.label)}</b> <span class="mute">· ${j.status}</span>${j.status==='queued'||j.status==='running'?` <button class="x" style="font-size:12px" onclick="cancelJob('${j.id}')">cancel</button>`:''}
-    <div class="m" title="${esc(j.message)}">${esc(j.message)}</div>${j.status==='running'?`<div class="bar"><i style="width:${Math.round(j.progress*100)}%"></i></div>`:''}</div>`).join('')+(hid?`<div class="job queued" style="flex:none"><b>+${hid} more queued</b></div>`:'')+(queued.length>1?`<button class="b s" style="flex:none" onclick="cancelQueued()" title="Stop everything that is waiting. The one that is running now keeps going.">cancel all waiting (${queued.length})</button>`:'')+`<button class="b s" style="flex:none" onclick="clearJobs()">clear</button>`:'<span class="mute">No jobs running. Image and video renders queue here and run one at a time.</span>';
+  $('#jobs').innerHTML=show.length?show.map(j=>`<div class="job ${j.status}"><b>${esc(j.label)}</b> <span class="mute">· ${j.status}</span>${j.status==='queued'||j.status==='running'?` <button class="b s cancelb" onclick="cancelJob('${j.id}')">✕ Cancel</button>`:''}
+    <div class="m" title="${esc(j.message)}">${esc(j.message)}</div>${j.status==='running'?`<div class="bar${j.progress>0?'':' ind'}"><i style="width:${Math.round(j.progress*100)}%"></i></div>`:''}</div>`).join('')+(hid?`<div class="job queued" style="flex:none"><b>+${hid} more queued</b></div>`:'')+(queued.length>1?`<button class="b s" style="flex:none" onclick="cancelQueued()" title="Stop everything that is waiting. The one that is running now keeps going.">cancel all waiting (${queued.length})</button>`:'')+`<button class="b s" style="flex:none" onclick="clearJobs()">clear</button>`:'<span class="mute">No jobs running. Image and video renders queue here and run one at a time.</span>';
   if(finished&&P()){
     S.project=await api('/api/projects/'+P().id);loadProjects();
     if(S.dl){const id=S.dl;S.dl=null;toast2('Export ready. Your download is starting.');location.href='/editor-export/'+id}
@@ -962,7 +965,7 @@ const clearJobs=guard(async()=>{await api('/api/jobs/clear','POST');pollJobs()})
 
 /* ---------- SETUP ---------- */
 const WF=[
- {slot:'image',title:'Image workflow (Qwen-Image 2.1)',roles:[['prompt','Prompt text'],['ref1','Reference image 1'],['ref2','Reference image 2'],['ref3','Reference image 3'],['ref4','Reference image 4'],['width','Width'],['height','Height']]},
+ {slot:'image',title:'Image workflow (Qwen-Image 2.1)',roles:[['prompt','Prompt text'],['ref1','Reference image 1'],['ref2','Reference image 2'],['ref3','Reference image 3'],['ref4','Reference image 4'],['ref5','Reference image 5'],['ref6','Reference image 6'],['ref7','Reference image 7'],['ref8','Reference image 8'],['ref9','Reference image 9'],['ref10','Reference image 10'],['width','Width'],['height','Height']]},
  {slot:'image_ph3',title:'Image workflow (P-H3 image)',roles:[['prompt','Prompt text'],['ref1','Picture 1 (the one being edited)'],['ref2','Picture 2'],['ref3','Picture 3'],['ref4','Picture 4'],['ref5','Picture 5'],['ref6','Picture 6'],['ref7','Picture 7'],['ref8','Picture 8'],['ref9','Picture 9'],['width','Width (optional)'],['height','Height (optional)']]},
  {slot:'image_ideogram',title:'Image workflow (Ideogram)',roles:[['prompt','Prompt text (the box that takes the JSON)'],['ref1','Reference image 1 (only if your workflow has one)'],['ref2','Reference image 2'],['ref3','Reference image 3'],['ref4','Reference image 4'],['width','Width (optional)'],['height','Height (optional)']]},
  {slot:'video_ltx',title:'Video workflow — LTX (image → video)',roles:[['prompt','Prompt text'],['image','Start image'],['frames','Frame count'],['width','Width (optional)'],['height','Height (optional)']]}];
@@ -1061,7 +1064,7 @@ async function renderWf(w){
   const d=$('#wf_'+w.slot);const info=await api('/api/workflows/'+w.slot);S.wf[w.slot]=info;
   const okField=(role,n,f)=>{
     if(role==='prompt')return f.type==='str';
-    if(role.startsWith('ref')||role==='image')return f.type==='str'&&/load\s*image/i.test(n.class_type+' '+n.title);
+    if(role.startsWith('ref')||role==='image')return f.type==='str'&&!/mask/i.test(n.class_type)&&(/load\s*image/i.test(n.class_type+' '+n.title)||f.name==='image');
     if(role==='seconds')return f.type==='int'||f.type==='float';
     return f.type==='int'};
   const opts=(sel,role)=>{
@@ -1070,7 +1073,7 @@ async function renderWf(w){
     return `<option value="">— not used —</option>`+items.map(({n,f,v})=>`<option value="${esc(v)}" ${sel===v?'selected':''}>#${esc(n.id)} ${esc(n.title)} · ${esc(f.name)} = ${esc(f.value)}</option>`).join('')};
   d.innerHTML=`<b>${w.title}</b> ${info.exists?'<span class="pill ok">loaded</span>':'<span class="pill bad">not loaded</span>'}
     <div class="actions"><input type="file" accept=".json" id="u_${w.slot}" style="max-width:320px"><button class="b s" onclick="uploadWf('${w.slot}')">Upload</button></div>
-    ${info.exists?`<details open><summary>Which fields should the app fill in?</summary><div class="maps">${w.roles.map(([r,l])=>{const m=info.mapping[r];return `<span>${l}</span><select data-slot="${w.slot}" data-role="${r}">${opts(m?m.node+'|'+m.field:'',r)}</select>`}).join('')}</div>
+    ${info.exists?`<details open><summary>Which fields should the app fill in?</summary><div class="maps">${w.roles.filter(([r])=>{const k=/^ref(\d+)$/.exec(r);if(!k||w.slot!=='image')return true;const hi=Math.max(0,...Object.keys(info.mapping||{}).map(x=>{const q=/^ref(\d+)$/.exec(x);return q?+q[1]:0}));return +k[1]<=Math.max(8,hi+1)}).map(([r,l])=>{const m=info.mapping[r];return `<span>${l}</span><select data-slot="${w.slot}" data-role="${r}">${opts(m?m.node+'|'+m.field:'',r)}</select>`}).join('')}</div>
     <div class="actions"><button class="b s p" onclick="saveMap('${w.slot}')">Save mapping</button><button class="b s" onclick="reguess('${w.slot}')">Auto-detect again</button><span class="hint">Tip: type <b>PROMPT_HERE</b> in your workflow's prompt box before exporting and it is found automatically. Dropdowns only list fields of the right type, best match first.</span></div></details>`:'<div class="hint">Upload the API-format JSON of the workflow you already use.</div>'}`;
 }
 const uploadWf=guard(async slot=>{const f=$('#u_'+slot).files[0];if(!f)throw new Error('Choose a .json file first.');const fd=new FormData();fd.append('file',f);await api('/api/workflows/'+slot,'POST',fd);toast2('Workflow loaded and fields guessed — please check the mapping.');await renderWf(WF.find(w=>w.slot===slot))});
@@ -1285,6 +1288,12 @@ main.tabin .scene:nth-child(2){animation-delay:.04s}main.tabin .scene:nth-child(
 #pv .ctr{position:absolute;bottom:16px;left:0;right:0;display:flex;justify-content:center;gap:8px}
 @media(max-width:600px){header .ctl{flex-wrap:wrap;flex:1 1 100%}#rail .acts{flex-wrap:wrap;width:100%}#rail .acts .p{flex:1 0 100%}#rail kbd{display:none}header nav{margin-left:0}main{padding:16px 12px}.col{min-width:0}.cols{grid-template-columns:minmax(0,1fr)}}
 @media(prefers-reduced-motion:reduce){main.tabin .scene,#pv img{animation:none!important}}
+button.cancelb{background:#3a1519;border:1px solid #ff6a4d;color:#ffb3a6;font-weight:600;padding:3px 10px;border-radius:7px;cursor:pointer}
+button.cancelb:hover{background:#ff6a4d;color:#1a0a08}
+.job .bar{height:6px}
+.bar.ind i{width:35%!important;animation:indslide 1.4s ease-in-out infinite}
+@keyframes indslide{0%{margin-left:-35%}100%{margin-left:100%}}
+@media(prefers-reduced-motion:reduce){.bar.ind i{animation:none!important;width:100%!important;opacity:.5}}
 </style>
 <div id="rail" role="navigation" aria-label="Film progress"></div>
 <dialog id="cmd" aria-label="Command search"><input type="text" placeholder="Jump to a scene or run a tool…" aria-label="Search commands"><ul></ul></dialog>
