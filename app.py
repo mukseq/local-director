@@ -36,7 +36,7 @@ import ph3img
 import writer
 import staging
 
-VERSION = "v8B"
+VERSION = "v8D"
 FROZEN = bool(getattr(sys, "frozen", False))  # True inside the installed Windows / Mac app
 BASE = Path(getattr(sys, "_MEIPASS", None) or Path(__file__).parent).resolve()  # the page, workflows and other bundled files
 
