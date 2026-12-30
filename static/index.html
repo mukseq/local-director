@@ -513,7 +513,8 @@ function refsCard(){
     <select data-r="${r.id}" data-k="kind">${opts(KINDS,r.kind)}</select>
     ${r.kind==='place'?'':`<div class="row2"><select data-r="${r.id}" data-k="age" title="Age in this photo">${opts(AGEOPTS,r.age)}</select><select data-r="${r.id}" data-k="who" title="Female / male">${opts(WHO,r.who||'')}</select></div>`}
     ${r.kind==='group'?`<input data-r="${r.id}" data-k="members" value="${esc(r.members||'')}" placeholder="names left to right: Ishaan (man), Ria (woman), Kabir (man)" title="Who is in this photo, from left to right">`:''}
-    <input data-r="${r.id}" data-k="look" value="${esc(r.look)}" placeholder="short look (optional)">
+    <input data-r="${r.id}" data-k="look" value="${esc(r.look)}" placeholder="${r.kind==='place'?'what the place looks like, e.g. stone desert, no trees':'short look (optional)'}" title="${r.kind==='place'?'The writer cannot see your photo. Describe the place here, or it may invent the scenery.':''}">
+    ${r.kind==='place'&&!(r.look||'').trim()?'<div class="hint" style="color:#ffb86b">Describe this place in a few words. The writer cannot see the photo and may invent the scenery.</div>':''}
     ${r.kind==='person'?bodiesBox(r)+voiceBox(r):''}</div>`).join('')||'<span class="mute">Nothing added yet.</span>'}</div>
   <div class="row" style="margin-top:12px;align-items:end">
     <div><label>Name (same spelling as your story)</label><input id="r_name" placeholder="e.g. Maya Malhotra"></div>
