@@ -319,7 +319,7 @@ def new_project(name):
         "language": c["language"],
         "style_pref": "", "auto_length": True,
         "title": "", "logline": "", "style_bible": "",
-        "characters": [], "locations": [], "refs": [], "beats": [], "costumes": {}, "sets": {}, "use_costumes": True, "avoid": "", "start_from_stills": False, "pin_next_still": False, "schema": 4,
+        "characters": [], "locations": [], "refs": [], "beats": [], "costumes": {}, "sets": {}, "use_costumes": True, "video_engine": "minimax", "avoid": "", "start_from_stills": False, "pin_next_still": False, "schema": 4,
     }
     pdir(pid).mkdir(parents=True, exist_ok=True)
     save_project(proj)
@@ -2344,8 +2344,13 @@ def api_projects():
     return jsonify(items)
 
 
+def engine_of(proj):
+    """The video model chosen for this film: "ltx" or "minimax" (the default)."""
+    return "ltx" if (proj or {}).get("video_engine") == "ltx" else "minimax"
+
+
 PROJECT_FIELDS = {"name", "theme", "notes", "duration_sec", "clip_seconds", "language", "style_pref", "auto_length", "score", "title",
-                  "logline", "style_bible", "characters", "locations", "use_costumes", "auto_director", "avoid", "start_from_stills", "pin_next_still", "cut", "say_as", "bible"}
+                  "logline", "style_bible", "characters", "locations", "use_costumes", "video_engine", "auto_director", "avoid", "start_from_stills", "pin_next_still", "cut", "say_as", "bible"}
 
 
 def clean_say_as(v):
@@ -2496,6 +2501,8 @@ def _busy_scenes(pid):
 def api_cloud_estimate(pid):
     """What the rest of the film would cost in the cloud, for the line above the scenes."""
     proj = load_project(pid)
+    if engine_of(proj) == "ltx":
+        return jsonify({"on": False})  # LTX renders on your own ComfyUI, no cloud cost
     c = cloud.settings(cfg().get("cloud"))
     todo = [b for b in proj["beats"] if not any(v["backend"] == "minimax" for v in b["videos"])]
     drafted = [b for b in proj["beats"]
@@ -2514,6 +2521,20 @@ def api_cloud_estimate(pid):
 def api_render_remaining(pid):
     draft = bool((request.get_json(silent=True) or {}).get("draft"))
     proj = load_project(pid)
+    if engine_of(proj) == "ltx":
+        todo = [(i, b) for i, b in enumerate(proj["beats"]) if not any(v["backend"] == "ltx" for v in b["videos"])]
+        nostill = [i + 1 for i, b in todo if not b.get("selected_image")]
+        if nostill:
+            raise ApiError(f"LTX makes each clip from its still. Make and pick a still first for scenes: {', '.join(map(str, nostill))}")
+        busy = _busy_scenes(pid)
+        jobs = []
+        for i, b in todo:
+            if b["id"] in busy:
+                continue
+            secs = writer.beat_seconds(proj, b)
+            secs = int(secs) if secs == int(secs) else secs
+            jobs.append(job_public(submit("comfy", "video", f"Scene {i + 1} (LTX)", job_video(pid, b["id"], "ltx", secs), pid, b["id"])))
+        return jsonify(jobs)
     todo = [(i, b) for i, b in enumerate(proj["beats"]) if not any(v["backend"] == "minimax" for v in b["videos"])]
     waiting = [i + 1 for i, b in todo if not b.get("approved")]
     if waiting:
@@ -3234,10 +3255,12 @@ def api_beat_ltx_prompt(pid, bid):
 @app.route("/api/projects/<pid>/beats/<bid>/video", methods=["POST"])
 def api_beat_video(pid, bid):
     body = request.get_json(force=True)
-    backend = body.get("backend", "ltx")
-    if backend not in ("ltx", "minimax"):
+    backend = body.get("backend") or "auto"
+    if backend not in ("ltx", "minimax", "auto"):
         raise ApiError("backend must be ltx or minimax")
     proj = load_project(pid)
+    if backend == "auto":  # the film's own choice, made when the film was planned
+        backend = engine_of(proj)
     b = find_beat(proj, bid)
     if backend == "minimax":
         if not b.get("approved"):
