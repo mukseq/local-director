@@ -356,6 +356,7 @@ function renderStory(){
       <div><label class="check" style="margin-bottom:6px"><input id="f_auto" type="checkbox" ${p.auto_length?'checked':''}> Let the writer decide the length (best for the story)</label><label id="lenLbl"><span id="timerLbl">Length: <b id="durLbl">${(p.duration_sec/60).toFixed(1)}</b> min → about <b id="estLbl">${est}</b> scenes</span><span id="narrLbl" style="display:none"><b>Narrative mode:</b> the writer decides how many scenes the story needs</span></label>
         <input id="f_dur" type="range" min="60" max="1200" step="30" value="${p.duration_sec}"><div class="hint" id="longWarn"></div></div>
       <div><label>Seconds per video clip</label><select id="f_clip">${[5,6,8,10,12,15].map(v=>`<option ${v==clip?'selected':''}>${v}</option>`).join('')}</select></div>
+      <div><label>Video model <small class="mute">(the clip prompts and buttons follow this)</small></label><select id="f_engine"><option value="minimax" ${p.video_engine==='ltx'?'':'selected'}>MiniMax H3</option><option value="ltx" ${p.video_engine==='ltx'?'selected':''}>LTX 2.5 (from the still)</option></select></div>
       <div><label>Dialogue language</label><input id="f_lang" value="${esc(p.language)}"></div>
     </div>
     <div class="row"><div><label>Visual style <small class="mute">(leave empty and the writer chooses what suits the story)</small></label><textarea id="f_style" style="min-height:56px" placeholder="e.g. warm golden-hour light, natural skin tones, calm static camera">${esc(p.style_pref)}</textarea>${!p.style_pref&&p.style_bible?`<div class="hint"><b>The writer chose:</b> ${esc(p.style_bible)}</div>`:''}</div>
@@ -390,7 +391,8 @@ function renderStory(){
     <label>Always avoid (added to every video prompt. Separate with commas)</label><input id="b_avoid" placeholder="e.g. flickering light, extra fingers, a different scooty colour" value="${esc(p.avoid||'')}">
     <div class="actions"><button class="b p" onclick="S.tab='board';render()">Go to storyboard →</button></div></div>`:''}
   </div></div>`;
-  const save=guard(async()=>{S.project=await api('/api/projects/'+p.id,'PATCH',{name:$('#f_name').value,theme:$('#f_theme').value,duration_sec:+$('#f_dur').value,auto_length:$('#f_auto').checked,clip_seconds:+$('#f_clip').value,language:$('#f_lang').value,style_pref:$('#f_style').value,notes:$('#f_notes').value});loadProjects()});
+  const save=guard(async()=>{S.project=await api('/api/projects/'+p.id,'PATCH',{name:$('#f_name').value,theme:$('#f_theme').value,duration_sec:+$('#f_dur').value,auto_length:$('#f_auto').checked,clip_seconds:+$('#f_clip').value,language:$('#f_lang').value,style_pref:$('#f_style').value,notes:$('#f_notes').value,video_engine:$('#f_engine').value});loadProjects()});
+  $('#f_engine').onchange=guard(async()=>{S.project=await api(`/api/projects/${p.id}`,'PATCH',{video_engine:$('#f_engine').value});toast2($('#f_engine').value==='ltx'?'Clips will be made with LTX 2.5, from each scene’s still. The prompt box and the render buttons now follow LTX.':'Clips will be made with MiniMax H3.');if(S.project.beats.length)renderBoard()});
   ['f_name','f_theme','f_lang','f_style','f_notes','f_clip','f_auto'].forEach(i=>$('#'+i).onchange=save);
   $('#f_sets').onchange=guard(async()=>{S.project=await api(`/api/projects/${p.id}/sets`,'PUT',{text:$('#f_sets').value});toast2('Sets saved.')});
   $('#f_autodir').onchange=guard(async()=>{S.project=await api(`/api/projects/${p.id}`,'PATCH',{auto_director:$('#f_autodir').checked});toast2($('#f_autodir').checked?'The director pass will run after the scenes are written.':'The director pass is off. Run it from Tools when you want it.')});
@@ -539,6 +541,7 @@ const delRef=guard(async id=>{if(!confirm('Remove this reference?'))return;S.pro
 /* ---------- STORYBOARD ---------- */
 function beatJobs(bid){return S.jobs.filter(j=>j.bid===bid&&(j.status==='queued'||j.status==='running'))}
 const mmVideos=b=>b.videos.filter(v=>v.backend==='minimax');
+const isLtx=p=>!!p&&p.video_engine==='ltx';
 const startsFromStill=(p,b)=>!!(p.start_from_stills&&b.selected_image&&b.still_ok);
 function isStale(i){
   const b=P().beats[i];if(i===0||(b.link!=='continue'&&b.link!=='match')||!b.selected_video||ageJump(P().beats[i-1],b)||startsFromStill(P(),b))return false;
@@ -564,7 +567,7 @@ function nextStep(p,unwritten,mv){
   if(unwritten)n=[`Write the ${unwritten} missing script${unwritten>1?'s':''}`,'writeMissing()'];
   else if(!mv)n=['Plan positions and shots','stagingPlan()'];
   else if(p.beats.some(b=>!b.approved))n=['Read the dialogue, then approve all scenes','approveAll()'];
-  else if(p.beats.some(b=>!b.videos.length))n=['Draft the remaining clips','renderRemaining(true)'];
+  else if(p.beats.some(b=>!b.videos.length))n=isLtx(p)?['Render the remaining clips (LTX 2.5)','renderRemaining(false)']:['Draft the remaining clips','renderRemaining(true)'];
   else if(draftsOn(p))n=[`Make the ${draftsOn(p)} draft${draftsOn(p)>1?'s':''} final`,'renderFinals()'];
   else if(!p.film)n=['Join the film','joinFilm()'];
   return n?`<button class="nxt" onclick="${n[1]}"><small>Suggested next step</small>${n[0]} →</button>`:'<div class="gh" style="padding-top:8px">Every step is done. You can still redo any scene.</div>';
@@ -609,15 +612,15 @@ function renderBoardInner(){
       <div class="grp">1 · Approve</div>
       <button onclick="approveAll()">Approve all scenes<small>Read the dialogue first. Only approved scenes are rendered.</small></button>
       <div class="grp">2 · Test the hard shots</div>
-      ${riskyLeft(p)?`<button onclick="testRisky()">Test the ${riskyLeft(p)} riskiest first<small>Small drafts of the shots most likely to go wrong (many people, hands, hard camera moves).</small></button>`:'<div class="gh">No risky shots left to test.</div>'}
+      ${isLtx(p)?'<div class="gh">Not needed with LTX 2.5: it has no draft mode.</div>':riskyLeft(p)?`<button onclick="testRisky()">Test the ${riskyLeft(p)} riskiest first<small>Small drafts of the shots most likely to go wrong (many people, hands, hard camera moves).</small></button>`:'<div class="gh">No risky shots left to test.</div>'}
       <div class="grp">3 · Make final clips</div>
-      ${draftsOn(p)?`<button onclick="renderFinals()">Make ${draftsOn(p)} draft${draftsOn(p)>1?'s':''} final<small>Renders every drafted scene again at full size, in order, with the same seed.</small></button>`:'<div class="gh">No drafts waiting. Use “Render remaining” for the rest.</div>'}
+      ${isLtx(p)?'<div class="gh">Use “Render remaining” for the rest.</div>':draftsOn(p)?`<button onclick="renderFinals()">Make ${draftsOn(p)} draft${draftsOn(p)>1?'s':''} final<small>Renders every drafted scene again at full size, in order, with the same seed.</small></button>`:'<div class="gh">No drafts waiting. Use “Render remaining” for the rest.</div>'}
       <div class="grp">4 · Put it together</div>
       <button onclick="joinFilm()">Join into one film<small>Joins the chosen clips in story order.</small></button>
       <button onclick="editorExport()">Export for editor<small>A zip for DaVinci Resolve: clips, timeline (.edl) and shot list.</small></button>
     </div></details>
-    <button class="b" title="Small, quick clips to check the story, timing and staging. Cheap to throw away." onclick="renderRemaining(true)">⚡ Draft remaining</button>
-    <button class="b p" onclick="renderRemaining(false)">🎬 Render remaining (final)</button></div>
+    ${isLtx(p)?'':'<button class="b" title="Small, quick clips to check the story, timing and staging. Cheap to throw away." onclick="renderRemaining(true)">⚡ Draft remaining</button>'}
+    <button class="b p" onclick="renderRemaining(false)">🎬 Render remaining (${isLtx(p)?'LTX 2.5':'final'})</button></div>
   ${p.film?`<div class="card" data-acc="film"><h2>Finished film <small>${p.film.clips} clips · ${esc(p.film.created)}</small></h2><video controls style="width:100%;max-height:60vh;background:#000" src="/film/${p.id}?t=${encodeURIComponent(p.film.created)}"></video><div class="actions"><a class="b" style="color:var(--accent)" href="/film/${p.id}" download="${esc(p.id)}.mp4">Download film.mp4</a>${subLinks(p).replace(/<a /g,'<a class="b" style="color:var(--accent)" ')}</div></div>`:''}
   ${contCard(p)}
   <div class="grid">${p.beats.map((b,i)=>{
@@ -634,7 +637,7 @@ const approveAll=guard(async()=>{if(!confirm('Approve every scene? Read the dial
 const selRec=b=>b.videos.find(v=>v.file===b.selected_video);
 const draftsOn=p=>p.beats.filter(b=>{const v=selRec(b);return v&&v.backend==='minimax'&&v.draft}).length;
 const riskyLeft=p=>Math.min(5,p.beats.filter(b=>b.risk&&b.risk.score>=2&&!b.videos.some(v=>v.backend==='minimax')).length);
-const renderRemaining=guard(async draft=>{const r=await api(`/api/projects/${P().id}/render-remaining`,'POST',{draft:!!draft});toast2(r.length?`Queued ${r.length} ${draft?'draft ':''}clips. They render one at a time, in order.`:'Every scene already has a MiniMax clip.');pollJobs()});
+const renderRemaining=guard(async draft=>{const r=await api(`/api/projects/${P().id}/render-remaining`,'POST',{draft:!!draft});toast2(r.length?`Queued ${r.length} ${draft?'draft ':''}clips. They render one at a time, in order.`:(isLtx(P())?'Every scene already has an LTX clip.':'Every scene already has a MiniMax clip.'));pollJobs()});
 const renderFinals=guard(async()=>{const r=await api(`/api/projects/${P().id}/render-finals`,'POST');toast2(r.length?`Queued ${r.length} full-size renders, in story order, with each draft’s seed.`:'Those scenes are already rendering.');pollJobs()});
 const testRisky=guard(async()=>{const r=await api(`/api/projects/${P().id}/test-risky`,'POST',{count:5});toast2(`Queued draft tests for scenes ${r.scenes.join(', ')}. Each renders on its own from the references.`);pollJobs()});
 const joinFilm=guard(async()=>{const n=draftsOn(P());let drafts=false;if(n){if(!confirm(`${n} scene${n>1?'s are':' is'} still a draft (small size). Join them anyway as a rough cut?\n\nOK = rough cut now. Cancel = go back and make them final first.`))return;drafts=true}await api(`/api/projects/${P().id}/join`,'POST',{drafts});pollJobs()});
@@ -763,7 +766,7 @@ function drawFields(){
       <details><summary>Scene card</summary>${CARD.map(([k,l])=>`<label>${l}</label><input data-card="${k}" value="${esc(card[k])}">`).join('')}
         <div class="hint">After editing the card, press “Rewrite this scene”.</div></details></div></details>
     <details class="dacc" data-dk="prompts" ${op('prompts',false)}><summary>Prompts <span class="sum">what the video and image models receive</span></summary><div class="dbody">
-     <details id="dPromptBox"><summary>MiniMax prompt that will be sent</summary><div class="hint">What MiniMax receives, picture by picture. The numbers match &lt;Picture n&gt; in the prompt.</div><div id="dInputs" class="inputs"></div><pre class="prompt" id="dPrompt">…</pre>
+     <details id="dPromptBox"><summary>${isLtx(P())?'LTX 2.5':'MiniMax'} prompt that will be sent</summary><div class="hint">${isLtx(P())?'What LTX receives: the scene\'s still plus this prompt.':'What MiniMax receives, picture by picture. The numbers match &lt;Picture n&gt; in the prompt.'}</div><div id="dInputs" class="inputs"></div><pre class="prompt" id="dPrompt">…</pre>
       <div class="row" style="gap:6px;margin:6px 0"><button class="b s" type="button" onclick="copyShown()">Copy</button><button class="b s" type="button" onclick="useAsOwn()" title="Puts this prompt into the box below so you can change it">Copy into my own prompt</button></div>
       <label>Your own prompt instead (leave empty to use the one above)</label><textarea data-f="prompt_override" style="min-height:70px">${esc(b.prompt_override)}</textarea></details>
     <details open><summary>Still image / LTX</summary>
@@ -816,7 +819,7 @@ const perfSummary=b=>{const p=b.performance||{};const n=['start','middle','end']
 const perfPreset=guard(async k=>{if(k==='')return;const x=PERF_PRESETS[+k],b=curBeat(),n=perfName(b),f=t=>t.replace(/\{n\}/g,n);
   S.project=await api(`/api/projects/${P().id}/beats/${b.id}`,'PATCH',{performance:{start:f(x.s),middle:f(x.m),end:f(x.e)}});drawFields();loadPrompt()});
 const clearPerf=guard(async()=>{S.project=await api(`/api/projects/${P().id}/beats/${curBeat().id}`,'PATCH',{performance:{}});drawFields();loadPrompt()});
-const loadPrompt=guard(async()=>{const id=S.open;if(!id)return;const r=await api(`/api/projects/${P().id}/beats/${id}/h3-prompt`);if(S.open===id&&$('#dPrompt')){$('#dPrompt').textContent=r.prompt||r.problem;$('#dPrompt').dataset.ok=r.prompt?'1':'';const w=r.problem||r.warning;$('#dWarn').innerHTML=w?`<div class="warn">${esc(w)}</div>`:'';const ib=$('#dInputs');if(ib)ib.innerHTML=(r.inputs||[]).map(x=>`<div class="inp"><div class="th">${x.file&&x.folder?`<img src="${media(x.folder,x.file)}">`:`<span>${x.kind==='voice'?'🔊':'🎞'}</span>`}<b>${esc(String(x.n))}</b></div><small>${esc(x.label)}</small></div>`).join('')}});
+const loadPrompt=guard(async()=>{const id=S.open;if(!id)return;const r=isLtx(P())?await api(`/api/projects/${P().id}/beats/${id}/ltx-prompt`).then(x=>({prompt:x.prompt,warning:(x.warnings||[]).join(' '),inputs:[]})):await api(`/api/projects/${P().id}/beats/${id}/h3-prompt`);if(S.open===id&&$('#dPrompt')){$('#dPrompt').textContent=r.prompt||r.problem;$('#dPrompt').dataset.ok=r.prompt?'1':'';const w=r.problem||r.warning;$('#dWarn').innerHTML=w?`<div class="warn">${esc(w)}</div>`:'';const ib=$('#dInputs');if(ib)ib.innerHTML=(r.inputs||[]).map(x=>`<div class="inp"><div class="th">${x.file&&x.folder?`<img src="${media(x.folder,x.file)}">`:`<span>${x.kind==='voice'?'🔊':'🎞'}</span>`}<b>${esc(String(x.n))}</b></div><small>${esc(x.label)}</small></div>`).join('')}});
 function drawRefs(){
   const b=curBeat();if(!b||!$('#dRefs'))return;
   $('#dRefs').innerHTML=P().refs.map(r=>`<div class="chip ${b.refs.includes(r.id)?'on':''}" onclick="toggleRef('${r.id}')"><img src="${media('refs',r.file)}">${esc(r.name)}${r.kind!=='place'&&r.age!=='adult'?` <small>(${esc(r.age)})</small>`:''}</div>`).join('')||'<span class="mute">Add references on the Story tab.</span>';
@@ -846,8 +849,8 @@ function drawMedia(){
     ${startsFromStill(P(),b)?'<div class="hint">🖼 Starts from this scene’s approved still (the project switch is on).</div>':''}
     <div class="stillbar"><b>Still</b><button class="b s" onclick="genImg(1)">Make still</button><button class="b s" onclick="genImg(4)">×4 takes</button><button class="b s" onclick="$('#upImg').click()">⬆ My own image</button>
       ${b.selected_image?`<button class="b s ${b.still_ok?'':'p'}" onclick="approveStill()">${b.still_ok?'✓ Still approved (click to undo)':'✓ Approve this still'}</button>`:''}</div>
-    <div class="actions"><button class="b" title="Small and quick. Use it to check the shot before spending a full render." onclick="genVid('minimax',{draft:true})">⚡ Draft clip</button>
-      <button class="b p" onclick="genVid('minimax')">🎬 Final clip (MiniMax)</button>
+    <div class="actions">${isLtx(P())?`<button class="b p" title="Makes the clip from this scene’s still with your LTX 2.5 workflow." onclick="genVid('ltx')">🎬 Make clip (LTX 2.5)</button>`:`<button class="b" title="Small and quick. Use it to check the shot before spending a full render." onclick="genVid('minimax',{draft:true})">⚡ Draft clip</button>
+      <button class="b p" onclick="genVid('minimax')">🎬 Final clip (MiniMax)</button>`}
       ${selRec(b)&&selRec(b).draft&&selRec(b).backend==='minimax'?`<button class="b" title="Renders this exact shot again at full size with the same seed." onclick="genVid('minimax',{make_final:true})">✨ Make this draft final</button>`:''}</div>
     ${selRec(b)&&selRec(b).backend==='minimax'?`<div class="fixbar"><b>What went wrong?</b>
       <select id="fixSel"><option value="">Choose…</option>${Object.entries(FIXLABEL).map(([k,l])=>`<option value="${k}">${l}</option>`).join('')}</select>
@@ -1325,7 +1328,7 @@ function state(){
   else if(!n)next=['Break into scenes',()=>{go('story');$('#planBtn').click()}];
   else if(w<n)next=['Write missing scripts',onBoard(writeMissing)];
   else if(a<n)next=['Approve all scenes',onBoard(approveAll)];
-  else if(v<n)next=['Draft remaining clips',sure('Queue draft clips for every scene that has none? With cloud rendering this costs money.',onBoard(()=>renderRemaining(true)))];
+  else if(v<n)next=isLtx(p)?['Render remaining clips (LTX)',onBoard(()=>renderRemaining(false))]:['Draft remaining clips',sure('Queue draft clips for every scene that has none? With cloud rendering this costs money.',onBoard(()=>renderRemaining(true)))];
   else if(d)next=['Make drafts final',sure('Render every draft again at full size? With cloud rendering this costs money.',onBoard(renderFinals))];
   else if(!p.film)next=['Join the film',onBoard(joinFilm)];
   else next=['Watch the film',()=>{go('board');const v=main.querySelector('video[controls]');if(v){const a=v.closest('details');if(a)a.open=true;v.scrollIntoView({behavior:'smooth',block:'center'});v.play().catch(()=>{})}}];
