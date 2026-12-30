@@ -735,6 +735,20 @@ def _upstream_loader(wf, nid, depth=0):
     return None
 
 
+def link_pictures(wf):
+    """{picture number: Load Image node id} read from the links into the model's "images.image_N" / "image_N" inputs.
+    This is the order the model really sees them in, whatever order the picture nodes were created in."""
+    out = {}
+    for nid, n in sorted(wf.items(), key=lambda kv: nkey(kv[0])):
+        for k, v in n.get("inputs", {}).items():
+            m = PH3_PIC.search(k)
+            if m and isinstance(v, list) and len(v) == 2 and isinstance(v[0], str):
+                loader = _upstream_loader(wf, v[0])
+                if loader and int(m.group(1)) not in out:
+                    out[int(m.group(1))] = loader
+    return out
+
+
 def ph3_picture_nodes(wf):
     """{picture number: Load Image node id}, read from the links into the p-h3-image conditioning node."""
     out = {}
@@ -839,8 +853,13 @@ def guess_mapping(slot, wf):
             g["height"] = {"node": pn, "field": "height"}
         return g
     if slot in ("image", "image_ideogram"):
-        for i, nid in enumerate(loads[:(4 if slot == "image_ideogram" else 10)]):
-            g[f"ref{i + 1}"] = {"node": nid, "field": "image"}
+        pics = link_pictures(wf) if slot == "image" else {}
+        if pics:  # follow the workflow's own wiring: picture N goes where the model reads image N
+            for num, nid in sorted(pics.items())[:10]:
+                g[f"ref{num}"] = {"node": nid, "field": "image"}
+        else:
+            for i, nid in enumerate(loads[:(4 if slot == "image_ideogram" else 10)]):
+                g[f"ref{i + 1}"] = {"node": nid, "field": "image"}
     elif loads:
         g["image"] = {"node": loads[0], "field": "image"}
 
@@ -890,7 +909,17 @@ def ltx_frames(seconds, fps):
 
 def build_workflow(slot, prompt, refs=None, image=None, width=None, height=None, frames=None, seconds=None):
     wf = load_wf(slot)
-    m = cfg()["mappings"].get(slot) or {}
+    m = dict(cfg()["mappings"].get(slot) or {})
+    if slot == "image":
+        # The prompt says "Picture 1 is ..., Picture 2 is ...". If the workflow feeds its pictures to the model as
+        # images.image_1, image_2 ..., send picture N to the node wired to image N, even if an old saved mapping is in another order.
+        pics = link_pictures(wf)
+        if pics:
+            for k in [k for k in m if re.fullmatch(r"ref\d+", k)]:
+                m.pop(k)
+            for num, nid in pics.items():
+                if num <= 10:
+                    m[f"ref{num}"] = {"node": nid, "field": "image"}
 
     def put(role, val):
         spec = m.get(role)

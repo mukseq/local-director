@@ -311,12 +311,8 @@ def unload_ollama(llm):
 
 
 # --------------------------------------------------------------------------- prompts
-# The H3 guide asks for a 350-500 word detailed_description; the app adds the subjects, dialogue and camera around this.
-ACTIONSPEC = "180-280 words"
-
-
 def fill(tpl, **kw):
-    for k, v in {"ACTIONSPEC": ACTIONSPEC, **kw}.items():
+    for k, v in kw.items():
         tpl = tpl.replace("@" + k + "@", str(v))
     return tpl
 
@@ -348,9 +344,7 @@ BEATRULES = """BEAT RULES (always):
    - Beat N+2 (when it helps): a cutaway or B-roll, a detail of an object or a reaction, to break up the flow.
    Say in each "summary" exactly which lines are spoken in that beat.
 4. Before you finalize the JSON, check that no single beat holds more than 2 to 3 short sentences of dialogue, so that it
-   fits the 10-second video window.
-5. If the story is a numbered list of shots or says one line per clip, make one beat per item: never merge two items or two
-   speakers into one beat, and never plan the same item twice."""
+   fits the 10-second video window."""
 
 OUTLINE = """THE STORY (follow it faithfully):
 @STORY@
@@ -365,7 +359,7 @@ CAST PHOTOS (use these exact names; one line per photo, a person may have severa
 
 @BEATRULES@
 
-STYLE RULES: choose the look that best suits THIS story (palette, light, lens feel, era, mood) and write it in "style_bible" in one or two English sentences.
+STYLE RULES: choose the look that best suits THIS story (palette, light, lens feel, era, mood) and write it in "style_bible".
 If the writer of the story gave a visual style, keep their choices and only expand them. Keep it consistent with calm,
 mostly static camera work: people and setting in focus at natural size; no extreme close-ups, heavy bokeh or exaggerated
 skin texture unless a scene truly needs one. Never put camera moves or "cinematic / epic / stunning" words in the style.
@@ -388,11 +382,11 @@ Return JSON:
 {
  "title": "...",
  "logline": "one sentence",
- "style_bible": "one or two English sentences: lens, colour, light, era, mood",
+ "style_bible": "one English paragraph: lens, colour, light, era, mood",
  "done": true,
  "beats": [{
    "title": "...",
-   "summary": "2-3 English sentences: what happens, and which spoken lines belong to this beat",
+   "summary": "2-3 sentences: what happens, and which spoken lines belong to this beat",
    "speech_seconds": "your estimate of how many seconds the spoken lines in this beat take, as a number (0 if silent)",
    "link": "new_shot or continue",
    "characters": ["cast names visible in this beat"],
@@ -437,25 +431,11 @@ DIALOGUE RULES (language: @LANG@):
 - At most 2-3 short sentences and at most @WORDS@ words in total per beat: it must be spoken in under 10 seconds. Silence is allowed (empty list).
 - If the story has more speech than that for this beat, write only the part that belongs to this beat (see its summary); the other lines belong to the neighbouring beats.
 - Do not state the emotion; show it through the key object, a pause or a small action.
-- If the story or this beat's summary has anyone say, ask, whisper or murmur something, that line MUST be in "dialogue".
-  Never leave a spoken line only in the summary or the action.
-- Use each line of the story once, in its own beat, with the speaker the story gives it.
-- Name in "action" and "image_prompt" ONLY the people in this beat's "characters". Never write that someone is off screen.
-- One continuous take: no cuts, no time jumps, no change of age or clothes inside a beat.
-- Whoever speaks shows their face to the camera (front or three-quarter) and moves their lips naturally.
-- Two people who talk or look at each other face each other: one on the left facing right, the other on the right facing left.
-- Keep the time of day of the location in the light. Carry important props (a suitcase, a box) from beat to beat.
-- A beat with an empty "dialogue" list is silent: its "action" and "sound" have no quoted words, no questions and
-  nobody talking, laughing, humming or calling out.
 - Every reply must respond to the line before it. Keep "tum / aap / tu" consistent between two people.
 
-DESCRIPTION RULES (English; the video model reads these, so be concrete and explicit, not a plot summary):
-- "action": @ACTIONSPEC@, present tense, one continuous shot of @CLIP@ seconds. In this order: the composition at the
-  opening (who and what is where: left, centre, right, foreground, background); each visible person's appearance, posture
-  and facing; the environment and the light with its source; then the actions and changes of state in the order they happen;
-  and the sounds that coincide with an action. Stay consistent with the scene card positions. Refer to leads by their
-  exact names. No dialogue, no quoted speech, no timestamps, no camera movement (that goes in "camera"), no <...> labels.
-  Add detail about what is seen, never extra events that would not fit in the clip.
+DESCRIPTION RULES (English):
+- "action": 60-120 words, present tense, only what can be seen in @CLIP@ seconds, consistent with the scene card
+  positions. Refer to leads by their exact names. Do not put dialogue here.
 - Each person is the age given in the beat's "ages"; looks, behaviour and speech must match that age. A beat with a
   child or teen stays strictly age-appropriate: no romantic, sexual or body-focused content.
 - For a "continue" beat, start from exactly where the previous beat ends: same positions, clothes and light.
@@ -471,9 +451,9 @@ Return JSON:
   "n": 1,
   "shot": "shot size and angle",
   "action": "...",
-  "camera": "a natural English sentence: one movement with its amplitude and speed, or a still camera",
-  "dialogue": [{"speaker": "exact name", "delivery": "short English phrase: voice tone, pace and what they do while speaking", "line": "..."}],
-  "sound": "ambience and physical sounds only, one or two sentences; no speech, singing or music",
+  "camera": "one camera movement with its speed, or a still camera",
+  "dialogue": [{"speaker": "exact name", "delivery": "short English acting note", "line": "..."}],
+  "sound": "ambience and physical sounds only, one or two sentences",
   "image_prompt": "@IMGSPEC@"
 }]}"""
 
@@ -483,7 +463,6 @@ REVIEW = """You are the script supervisor. Check these beats of the film "@TITLE
 3. @LANG@ grammar, gender and number agreement, consistent form of "you", natural spoken wording.
 4. At most 2-3 short sentences and @WORDS@ words per beat (under 10 seconds of speech).
 5. "continue" beats start where the previous beat ended.
-6. "action" stays detailed (@ACTIONSPEC@): correct it, never shorten or summarise it.
 
 STORY:
 @STORY@
@@ -773,60 +752,11 @@ def _plain(t):
     return " ".join(re.findall(r"\w+", str(t or "").lower()))
 
 
-_QUOTE = re.compile(r'[\u201c"]([^\u201c\u201d"]+)[\u201d"]|(?<!\w)\'(.+?)\'(?!\w)')
-
-
-def quoted_lines(text):
-    """The quoted sentences in a text, reduced to words only."""
-    return [w for w in (_plain(a or b) for a, b in _QUOTE.findall(str(text or ""))) if " " in w]
-
-
-_WRITTEN = re.compile(r"\b(reads?|sign|text|letter|title|caption|written|printed|writing|screen)\b", re.I)
-
-
-def spoken_quotes(text):
-    """Quoted lines that somebody says. Words on a sign, a letter or a title card are not dialogue."""
-    text, out = str(text or ""), []
-    for m in _QUOTE.finditer(text):
-        lead = re.split(r'(?<=[.!?])\s+', _QUOTE.sub("", text[:m.start()]))[-1]  # the sentence leading to the quote
-        words = _plain(m.group(1) or m.group(2))
-        if " " in words and not _WRITTEN.search(lead):
-            out.append(words)
-    return out
-
-
-def line_problems(proj, i, lines):
-    """What is wrong with the dialogue written for beat i, checked against the plan and the story."""
-    beats = proj["beats"]
-    planned = spoken_quotes(beats[i].get("summary"))
-    story = _plain(proj.get("theme"))
-    rules = f"{proj.get('theme', '')} {proj.get('notes', '')}".lower()
-    scripted = "exactly as written" in rules or "word for word" in rules
-    out = []
-    said = [_plain(d.get("line")) for d in lines or [] if isinstance(d, dict) and _plain(d.get("line"))]
-    for q in planned:
-        if not any(q in s or s in q for s in said):
-            out.append(f'the planned line "{q}" is missing')
-    for s in said:
-        if planned and not any(q in s or s in q for q in planned):
-            out.append(f'"{s}" is not this beat\'s line')
-        elif scripted and s not in story:
-            out.append(f'"{s}" is not in the story as written')
-        elif not planned and any(s in quoted_lines(b.get("summary")) for k, b in enumerate(beats) if k != i):
-            out.append(f'"{s}" belongs to another beat')
-    if "one short line of dialogue per clip" in str(proj.get("theme", "")).lower() and len(said) > 1:
-        out.append("the story allows one line per clip and this beat has several: split it")
-    return out
-
-
 def is_repeat(beat, earlier):
     """True when a planned beat tells a moment that is already in the plan: nearly the same summary, or the same full
     title in the same place."""
     summary, title, place = (_plain(beat.get(k)) for k in ("summary", "title", "location"))
-    said = quoted_lines(beat.get("summary"))
     for x in earlier:
-        if said and said == quoted_lines(x.get("summary")) and sum(map(len, said)) >= 20:  # short lines may recur
-            return True
         other = _plain(x.get("summary"))
         if summary and other and difflib.SequenceMatcher(None, summary, other, autojunk=False).ratio() >= 0.85:
             return True
@@ -956,13 +886,7 @@ def outline(llm, proj, notify=None, cancelled=None):
         if not got:
             tries += 1
             continue
-        fresh = drop_repeats(got[:m], beats)
-        if len(fresh) < len(got[:m]) and notify:
-            notify(f"Left out {len(got[:m]) - len(fresh)} repeated beat(s).")
-        if not fresh:
-            tries += 1
-            continue
-        beats += fresh
+        beats += got[:m]
     head["beats"] = beats
     return split_long_speech(llm, head, notify, cancelled)
 
@@ -1032,7 +956,9 @@ LEADS: @PEOPLE@
 For EACH scene give:
 1. "set": the fixed layout of the place in one sentence, from the camera's main viewpoint: which wall has the door, the window,
    the main furniture, the big objects, and where they are (left, right, back, centre). Only things that never move. Skip this
-   (write "") for a place whose SET IS ALREADY DECIDED below.
+   (write "") for a place whose SET IS ALREADY DECIDED below. If a scene has a line "THE PLACE LOOKS LIKE", that is what the person's
+   photo of the place shows: build the layout only from it and from the story. NEVER invent scenery, plants, weather, time of day,
+   materials or buildings that are not given (a stone desert has no trees or park). With no such line, keep it to what the story says.
 2. "blocking": where each person stands at the start of the scene: "side" (left | centre | right of the frame), "depth"
    (foreground | midground | background), "facing" (left | right | camera | away) and "pose" (a few words: sitting on the sofa).
 3. For every beat: "shot_size", "angle", "move" (camera movement) and "shot_type", and "changes" ONLY when the story makes someone move (then give that person's new
@@ -1072,6 +998,11 @@ def staging_plan(llm, proj, scene_numbers, notify=None, cancelled=None):
         g = groups[sn - 1]
         key = staging.loc_key(beats[g[0]].get("location"))
         lines = [f"Scene {sn}: {beats[g[0]].get('location', '')}; people: {', '.join(staging.people_of(beats, g)) or 'none'}"]
+        looks = [r_["look"].strip() for r_ in proj["refs"]
+                 if r_.get("kind") == "place" and (r_.get("look") or "").strip()
+                 and (staging.loc_key(r_["name"]) == key or r_["name"].strip().lower() in str(beats[g[0]].get("location", "")).lower())]
+        if looks:
+            lines.append(f"  THE PLACE LOOKS LIKE (from the person's photo): {looks[0]}")
         if key in sets:
             lines.append(f"  SET IS ALREADY DECIDED: {sets[key]}")
         for i in g:
@@ -1105,9 +1036,8 @@ For every shot give:
 - "move": exactly one of: static | push in | pull out | pan left | pan right | tilt up | tilt down | tracking | handheld | crane up | orbit
 - "seconds": the clip length in seconds (3 to 20), or null to keep the film's default. Never shorter than the dialogue needs
   ("min_seconds"). Give a quiet look or a pause a little more time; a quick reaction less.
-- "camera": one short plain English sentence for the video prompt that describes exactly the size and move you chose, with
-  the amplitude and speed of any movement (for example
-  "The camera makes a slight, slow push in on her face." or "Locked-off camera, no movement."). It must never contradict "move". If a shot has
+- "camera": one short plain sentence for the video prompt that describes exactly the size and move you chose (for example
+  "Slow push in on her face." or "Locked-off camera, no movement."). It must never contradict "move". If a shot has
   "camera_by_hand", the person wrote that text: set "camera" to null and choose a "move" that agrees with it.
 - "why": one short sentence saying why this camera suits the shot.
 
@@ -1141,7 +1071,7 @@ def _shot_line(proj, i, full):
          "now": {"shot_size": b.get("shot_size", ""), "angle": b.get("angle", ""), "shot_type": b.get("shot_type", ""),
                  "move": b.get("move", "")}}
     if full:
-        d.update({"happens": (b.get("action") or b.get("summary") or "")[:1600], "dialogue": (b.get("dialogue") or "")[:400],
+        d.update({"happens": (b.get("action") or b.get("summary") or "")[:400], "dialogue": (b.get("dialogue") or "")[:400],
                   "staging": staging.text(proj, b)[:300] if b.get("blocking") else "",
                   **({"camera_by_hand": b["camera"]} if b.get("camera_hand") and b.get("camera") else
                      ({"camera_now": b["camera"]} if b.get("camera") else {})),
@@ -1237,7 +1167,7 @@ def continuity_check(llm, proj, notify=None, cancelled=None, per_call=4):
                 b = beats[i]
                 lines.append("  " + json.dumps({"beat": i + 1, "people": [staging.shown(c) for c in b.get("characters", [])],
                                                 "ages": b.get("ages", {}), "wardrobe": (b.get("wardrobe") or "")[:260],
-                                                "happens": (b.get("action") or b.get("summary") or "")[:1600],
+                                                "happens": (b.get("action") or b.get("summary") or "")[:360],
                                                 "dialogue": (b.get("dialogue") or "")[:240],
                                                 "staging": staging.text(proj, b)[:240] if b.get("blocking") else "",
                                                 "sound": (b.get("sound") or "")[:120]}, ensure_ascii=False))
@@ -1287,7 +1217,7 @@ Return JSON: {"shot": {"title": "...", "summary": "...", "characters": ["Name"],
 def _bridge_line(b):
     return json.dumps({"title": b.get("title", ""), "place": b.get("location", ""),
                        "people": [staging.shown(c) for c in b.get("characters", [])], "outfits": b.get("outfits") or {},
-                       "wardrobe": (b.get("wardrobe") or "")[:240], "happens": (b.get("action") or b.get("summary") or "")[:1600],
+                       "wardrobe": (b.get("wardrobe") or "")[:240], "happens": (b.get("action") or b.get("summary") or "")[:340],
                        "dialogue": (b.get("dialogue") or "")[:160]}, ensure_ascii=False)
 
 
@@ -1464,36 +1394,6 @@ def story_so_far(proj, first):
     return "\n".join(out)
 
 
-VOICE = """These beats of the film "@TITLE@" were planned with speech but came back with no dialogue.
-Write the missing lines in natural spoken @LANG@ (Hindi in Devanagari), at most @WORDS@ words per beat.
-If a beat is truly silent (the words are only a thought nobody says aloud), return an empty list for it.
-
-BEATS:
-@BEATS@
-
-Return JSON:
-{"beats": [{"n": 1, "dialogue": [{"speaker": "exact name", "delivery": "short English acting note", "line": "..."}]}]}"""
-
-
-FIXLINES = """The dialogue of these beats of the film "@TITLE@" has the problems listed. Using THE STORY, give each beat
-only its own line(s), word for word, with the right speaker. A beat with no line in the story gets an empty list.
-
-THE STORY:
-@STORY@
-
-BEATS:
-@BEATS@
-
-Return JSON:
-{"beats": [{"n": 1, "dialogue": [{"speaker": "exact name", "delivery": "short English acting note", "line": "..."}]}]}"""
-
-
-def expects_speech(beat):
-    """True when the outline planned spoken words for this beat."""
-    summary = str(beat.get("summary") or "")
-    return _secs(beat) > 0 or bool(spoken_quotes(summary)) or "?" in _QUOTE.sub("", summary)
-
-
 def write_batch(llm, proj, indexes, notify=None, cancelled=None):
     """Write (and review) the scripts for the given beat indexes. Returns {index: fields}."""
     beats = proj["beats"]
@@ -1542,36 +1442,6 @@ def write_batch(llm, proj, indexes, notify=None, cancelled=None):
                         draft[i][k] = v
         except Exception as e:  # keep the draft if only the check failed
             review_note = f"Automatic check did not run: {e}"
-    silent = [i for i in indexes if expects_speech(beats[i]) and not dialogue_to_text(draft[i].get("dialogue"))]
-    if silent:  # ask once more, only for the lines
-        if notify:
-            notify(f"Writing missing dialogue for scene(s) {', '.join(str(i + 1) for i in silent)}...")
-        try:
-            packed = [{**_beat_brief(proj, i), "summary": beats[i].get("summary", ""),
-                       "action": draft[i].get("action", "")} for i in silent]
-            fixed = by_number(chat_json(llm, SYSTEM, fill(
-                VOICE, BEATS=json.dumps(packed, ensure_ascii=False, indent=1), **common), "beats", notify, cancelled))
-            for i in silent:
-                if dialogue_to_text(fixed.get(i, {}).get("dialogue")):
-                    draft[i]["dialogue"] = fixed[i]["dialogue"]
-        except Exception as e:
-            review_note = f"Missing dialogue could not be written: {e}"
-    wrong = {i: p for i in indexes if (p := line_problems(proj, i, draft[i].get("dialogue")))}
-    if wrong:
-        if notify:
-            notify(f"Correcting the lines of scene(s) {', '.join(str(i + 1) for i in wrong)}...")
-        try:
-            packed = [{**_beat_brief(proj, i), "summary": beats[i].get("summary", ""), "problems": wrong[i],
-                       "dialogue_now": draft[i].get("dialogue", [])} for i in wrong]
-            fixed = by_number(chat_json(llm, SYSTEM, fill(
-                FIXLINES, STORY=proj["theme"], BEATS=json.dumps(packed, ensure_ascii=False, indent=1), **{
-                    k: v for k, v in common.items() if k != "STORY"}), "beats", notify, cancelled))
-            for i in wrong:
-                new = fixed.get(i, {}).get("dialogue")
-                if isinstance(new, list) and len(line_problems(proj, i, new)) < len(wrong[i]):
-                    draft[i]["dialogue"] = new
-        except Exception as e:
-            review_note = f"The lines could not be re-checked: {e}"
     result = {}
     for i in indexes:
         d = draft[i]
@@ -1583,10 +1453,6 @@ def write_batch(llm, proj, indexes, notify=None, cancelled=None):
         if spoken > words * 1.4:
             note = (note + " " if note else "") + (
                 f"Dialogue is about {round(spoken / 2)} s: too long for one clip. Split this scene in two.")
-        for problem in line_problems(proj, i, d.get("dialogue")):
-            note = (note + " " if note else "") + f"Check dialogue: {problem}."
-        if not text and expects_speech(beats[i]):
-            note = (note + " " if note else "") + "Speech was planned but there is no dialogue: add a line or the clip will be silent."
         result[i] = {
             "shot": str(d.get("shot", "")), "action": action, "camera": camera, "dialogue": text,
             "sound": str(d.get("sound", "")).strip(),
@@ -1781,10 +1647,8 @@ RULES
 - Change the picture from one beat to the next: the speaker in close-up or medium shot, then the reverse shot of the person who
   listens or answers, and now and then a cutaway to a detail (an object, a hand, a glass, a reaction). Never repeat the same frame.
 - The same place, time of day, light and clothes as the original in every beat. Nobody new appears.
-- "action": @ACTIONSPEC@ in English, present tense, what can be seen in about 8 seconds: composition and positions,
-  appearance, environment and light, then the actions in order, ending on the moment of the last line. Do not write the
-  dialogue in it. "camera": a calm, mostly static shot with a motivated slow move at most.
-- "sound": ambience and physical sounds only; no speech or music.
+- "action": 40-90 words, present tense, only what can be seen in about 8 seconds, ending on the moment of the last line. Do not
+  write the dialogue in it. "camera": a calm, mostly static shot with a motivated slow move at most.
 - "image_prompt": @IMGSPEC@
 @IMGRULES@
 
