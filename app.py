@@ -38,7 +38,7 @@ import secrets_store
 import logging
 from logging.handlers import RotatingFileHandler
 
-VERSION = "v8D"
+VERSION = "v8E"
 FROZEN = bool(getattr(sys, "frozen", False))  # True inside the installed Windows / Mac app
 BASE = Path(getattr(sys, "_MEIPASS", None) or Path(__file__).parent).resolve()  # the page, workflows and other bundled files
 
