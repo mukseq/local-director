@@ -9,7 +9,7 @@ a = Analysis(
     ["app.py"],
     pathex=["."],
     datas=datas,
-    hiddenimports=["json_repair", "imageio_ffmpeg"],
+    hiddenimports=["json_repair", "imageio_ffmpeg", "keyring", "keyring.backends.Windows", "keyring.backends.macOS", "keyring.backends.SecretService"],
     excludes=["tkinter", "tools", "resemblyzer", "torch", "numpy.tests"],
     noarchive=False,
 )

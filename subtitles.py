@@ -1,6 +1,5 @@
 """Subtitles for the finished film: an .srt per language, timed from the clips, and a soft-subtitle copy of film.mp4."""
 import re
-import subprocess
 
 import h3
 

@@ -4,9 +4,7 @@ The app runs on your PC; the writer can be Gemini (cloud) or a local model.
 Start with start.bat (Windows) or `python app.py`.
 """
 import copy
-import io
 import json
-import math
 import os
 import queue
 import random
@@ -35,6 +33,10 @@ import ideogram
 import ph3img
 import writer
 import staging
+import uploads
+import secrets_store
+import logging
+from logging.handlers import RotatingFileHandler
 
 VERSION = "v8D"
 FROZEN = bool(getattr(sys, "frozen", False))  # True inside the installed Windows / Mac app
@@ -74,6 +76,29 @@ for _p in (PROJECTS, WORKFLOWS):
 if FROZEN and sys.stdout is None:  # a windowless build has no console: keep messages in a file instead of crashing
     sys.stdout = sys.stderr = open(DATA / "clapboard.log", "a", encoding="utf-8", buffering=1)
 
+log = logging.getLogger("clapboard")
+log.setLevel(logging.INFO)
+if not log.handlers:
+    try:
+        _h = RotatingFileHandler(DATA / "clapboard-events.log", maxBytes=1_000_000, backupCount=3, encoding="utf-8")
+        _h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+        log.addHandler(_h)
+    except OSError:
+        log.addHandler(logging.NullHandler())
+
+
+class _Redact(logging.Filter):
+    """Keys never reach the log file."""
+    def filter(self, record):
+        try:
+            record.msg = secrets_store.redact(record.getMessage(), _raw_cfg())
+            record.args = ()
+        except Exception:
+            pass
+        return True
+
+
+log.addFilter(_Redact())
 SLOTS = ["image", "image_ph3", "image_ideogram", "video_ltx", "video_minimax"]
 IMG_EXT = {".png", ".jpg", ".jpeg", ".webp"}
 VID_EXT = {".mp4", ".webm", ".mov", ".mkv", ".gif"}
@@ -104,6 +129,7 @@ DEFAULT_CONFIG = {
 }
 
 app = Flask(__name__, static_folder=str(BASE / "static"), static_url_path="/static")
+app.config["MAX_CONTENT_LENGTH"] = (uploads.MAX_FILE_MB + 20) * 1024 * 1024  # a whole request, not only one file
 LOCK = threading.RLock()
 
 
@@ -147,16 +173,30 @@ def cfg():
                         if prov == "ollama":
                             section.pop("api_key", None)
                     saved["llm"] = new
-                return _merge(DEFAULT_CONFIG, saved)
-            except Exception:
-                pass
-        return json.loads(json.dumps(DEFAULT_CONFIG))
+                return secrets_store.fill(_merge(DEFAULT_CONFIG, saved))
+            except Exception as e:
+                keep = CONFIG_PATH.with_name(f"config.broken-{time.strftime('%Y%m%d-%H%M%S')}.json")
+                try:
+                    shutil.copy2(CONFIG_PATH, keep)
+                except OSError:
+                    keep = None
+                log.error("config.json could not be read (%s). %s", e, f"A copy was kept as {keep.name}." if keep else "")
+        return secrets_store.fill(json.loads(json.dumps(DEFAULT_CONFIG)))
+
+
+def _raw_cfg():
+    """The settings as they are now, for the log filter (no side effects)."""
+    try:
+        return secrets_store.fill(json.loads(CONFIG_PATH.read_text("utf-8")))
+    except Exception:
+        return {}
 
 
 def save_cfg(c):
     with LOCK:
         tmp = CONFIG_PATH.with_suffix(".tmp")
-        tmp.write_text(json.dumps(c, indent=2), "utf-8")
+        tmp.write_text(json.dumps(secrets_store.strip(c), indent=2), "utf-8")
+        secrets_store.lock_file(tmp)
         tmp.replace(CONFIG_PATH)
 
 
@@ -506,8 +546,10 @@ def worker(lane):
             job["message"] = "Cancelled"
         except Exception as e:  # noqa
             job["status"] = "error"
-            job["error"] = str(e)
-            job["message"] = str(e)
+            msg = secrets_store.redact(e, cfg())
+            log.error("job %s (%s) failed: %s", job.get("id"), job.get("kind"), msg)
+            job["error"] = msg
+            job["message"] = msg
 
 
 # --------------------------------------------------------------------------- ComfyUI
@@ -2367,8 +2409,16 @@ def api_projects():
                 p = json.loads(f.read_text("utf-8"))
                 items.append({"id": p["id"], "name": p["name"], "updated": p.get("updated", ""),
                               "beats": len(p.get("beats", []))})
-            except Exception:
-                pass
+            except (OSError, ValueError, KeyError, TypeError) as e:
+                keep = d / "project.damaged.json"
+                if not keep.exists():
+                    try:
+                        shutil.copy2(f, keep)
+                    except OSError:
+                        pass
+                log.error("project %s could not be read: %s", d.name, e)
+                items.append({"id": d.name, "name": f"⚠ {d.name} (damaged, a copy is kept in its folder)", "updated": "",
+                              "beats": 0, "damaged": True, "error": str(e)[:200]})
     items.sort(key=lambda x: x["updated"], reverse=True)
     return jsonify(items)
 
@@ -3055,16 +3105,22 @@ def api_beat_prompts(pid, bid):
     return jsonify(job_public(submit("llm", "prompts", "Rewrite prompts", job_beat_prompts(pid, bid), pid, bid)))
 
 
+def checked_upload(f, kind, exts, pid):
+    """The extension to save an upload under, after checking its bytes, size and the project's room."""
+    try:
+        return uploads.check(f, kind, exts, PROJECTS / pid)
+    except uploads.UploadError as e:
+        raise ApiError(str(e))
+
+
 @app.route("/api/projects/<pid>/beats/<bid>/upload-image", methods=["POST"])
 def api_upload_image(pid, bid):
     """Your own picture for a scene. It becomes the selected still and the clip opens on it."""
     f = request.files.get("file")
     if not f:
         raise ApiError("Choose an image to upload.")
-    ext = Path(f.filename or "").suffix.lower()
-    if ext not in IMG_EXT:
-        raise ApiError("The image must be a png / jpg / webp file.")
     find_beat(load_project(pid), bid)
+    ext = checked_upload(f, "image", IMG_EXT, pid)
     name = f"{bid}_up{int(time.time())}{ext}"
     f.save(media_dir(pid, "images") / name)
 
@@ -3174,9 +3230,10 @@ def api_music_file(pid):
     f = request.files.get("file")
     if not f or Path(f.filename or "").suffix.lower() not in h3.AUDIO_EXT:
         raise ApiError("Choose a sound file (wav, mp3, flac, ogg, m4a or aac).")
+    ext = checked_upload(f, "audio", h3.AUDIO_EXT, pid)
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir(parents=True)
-    name = "bed" + Path(f.filename).suffix.lower()
+    name = "bed" + ext
     f.save(folder / name)
     try:
         h3.audio_seconds(folder / name)
@@ -3313,9 +3370,9 @@ def api_ref_add(pid):
     name = (request.form.get("name") or "").strip()
     if not f or not name:
         raise ApiError("Give the reference a name and choose an image.")
-    ext = Path(f.filename).suffix.lower()
-    if ext not in IMG_EXT:
+    if Path(f.filename).suffix.lower() not in IMG_EXT:
         raise ApiError("Reference must be a png / jpg / webp image.")
+    ext = checked_upload(f, "image", IMG_EXT, pid)
     rid = "r" + uuid.uuid4().hex[:6]
     fn = f"{rid}{ext}"
     load_project(pid)
@@ -3361,6 +3418,7 @@ def api_ref_body_add(pid, rid):
     ext = Path(f.filename).suffix.lower() if f else ""
     if not f or ext not in IMG_EXT:
         raise ApiError("Choose a png / jpg / webp full-length photo.")
+    ext = checked_upload(f, "image", IMG_EXT, pid)
     outfit = re.sub(r"[^A-Za-z0-9]", "", request.form.get("outfit") or "")[:3].upper()
     fn = f"{rid}_body{uuid.uuid4().hex[:5]}{ext}"
     load_project(pid)
@@ -3398,6 +3456,7 @@ def api_ref_voice_add(pid, rid):
     ext = Path(f.filename).suffix.lower() if f else ""
     if not f or ext not in h3.AUDIO_EXT:
         raise ApiError("Choose a wav, mp3, flac, ogg or m4a voice sample.")
+    ext = checked_upload(f, "audio", h3.AUDIO_EXT, pid)
     fn = f"{rid}_voice{uuid.uuid4().hex[:5]}{ext}"
     load_project(pid)
     path = media_dir(pid, "refs") / fn
@@ -3646,6 +3705,10 @@ def selftest():
 def main():
     if "--selftest" in sys.argv:
         selftest()
+    try:
+        save_cfg(cfg())  # moves keys out of config.json into the system's key store, when there is one
+    except Exception as e:  # noqa: the app still runs with keys in the file
+        log.warning("could not move keys to the system store: %s", e)
     port = 7860
     if not _port_free(port):
         if _is_clapboard(port):  # already running: just show it again instead of starting a second copy
